@@ -911,6 +911,13 @@
       "licence": "MIT",
       "url": "https://github.com/Jakubantalik/Libraries.dev",
       "kind": "node"
+    },
+    {
+      "name": "pdfjs-dist",
+      "version": "6.5.438",
+      "licence": "Apache-2.0",
+      "url": "https://mozilla.github.io/pdf.js/",
+      "kind": "node"
     }
   ]
 }

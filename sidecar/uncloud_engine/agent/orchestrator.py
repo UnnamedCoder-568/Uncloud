@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
 import httpx
@@ -281,23 +281,52 @@ def _context_block(context: list[dict] | None) -> str:
     """
     if not context:
         return ""
-    lines: list[str] = []
-    for turn in context:
-        role = str(turn.get("role", "")).strip()
-        content = str(turn.get("content", "")).strip()
-        if not content or role not in ("user", "assistant"):
+    return '\n\n' + json.dumps({'background': _conversation_history(context)},
+                                 ensure_ascii=False, separators=(',', ':'))
+
+
+def _conversation_history(context: list[dict] | None) -> list[dict]:
+    messages = []
+    calls = set()
+    for turn in context or []:
+        if not isinstance(turn, dict) or not isinstance(turn.get('content'), str):
             continue
-        who = "User" if role == "user" else "Assistant"
-        lines.append(f"{who}: {content}")
+        role = turn.get('role')
+        if role in {'user', 'assistant'}:
+            message = {'role': role, 'content': turn['content']}
+            if role == 'assistant' and isinstance(turn.get('tool_calls'), list):
+                valid = []
+                for call in turn['tool_calls']:
+                    if not isinstance(call, dict):
+                        continue
+                    function = call.get('function', {})
+                    ident = call.get('id')
+                    if not isinstance(ident, str) or ident in calls \
+                            or not isinstance(function, dict) \
+                            or not isinstance(function.get('name'), str) \
+                            or not isinstance(function.get('arguments'), str):
+                        continue
+                    calls.add(ident)
+                    valid.append({'id': ident, 'type': 'function', 'function': {
+                        'name': function['name'], 'arguments': function['arguments']}})
+                if valid:
+                    message['tool_calls'] = valid
+            if message['content'].strip() or message.get('tool_calls'):
+                messages.append(message)
+        elif role == 'tool' and isinstance(turn.get('tool_call_id'), str) \
+                and turn['tool_call_id'] in calls:
+            messages.append({'role': 'tool', 'tool_call_id': turn['tool_call_id'],
+                             'content': turn['content']})
+    return messages
 
-    text = "\n\n".join(lines)
 
-    return '\n\n' + json.dumps({'background': text}, ensure_ascii=False, separators=(',', ':'))
-
-
-def planning_messages(goal: str, context: list[dict] | None = None, inference: dict | None = None):
+def planning_messages(goal: str, context: list[dict] | None = None, inference: dict | None = None,
+                      *, allow_response: bool = False):
     specs = _active_tool_specs()
     contract = {**PLANNING_SYSTEM_PROMPT, 'tools': json.loads(_tools_description(specs))}
+    if allow_response:
+        contract['output'] = {**contract['output'], 'response': 'string'}
+        contract['tasks_min'] = 0
     custom = (inference or {}).get("system_prompt")
     if isinstance(custom, str) and custom:
         contract['user_instructions'] = custom
@@ -309,10 +338,11 @@ def planning_messages(goal: str, context: list[dict] | None = None, inference: d
 
 
 def planning_input(active, goal: str, context: list[dict] | None = None,
-                   inference: dict | None = None, completed: dict[str, Task] | None = None):
+                   inference: dict | None = None, completed: dict[str, Task] | None = None,
+                   *, allow_response: bool = False):
     """Verified native function calling; retain the legacy protocol for other backends."""
     if not getattr(active, 'inference_profile', {}).get('capabilities', {}).get('native_tools'):
-        specs, messages = planning_messages(goal, context, inference)
+        specs, messages = planning_messages(goal, context, inference, allow_response=allow_response)
         return specs, messages, None
     specs = _active_tool_specs()
     definitions = [native_tool(spec) for spec in specs]
@@ -333,7 +363,8 @@ def planning_input(active, goal: str, context: list[dict] | None = None,
     custom = (inference or {}).get('system_prompt')
     if isinstance(custom, str) and custom:
         messages.append({'role': 'system', 'content': custom})
-    messages.append({'role': 'user', 'content': goal + _context_block(context)})
+    messages.extend(_conversation_history(context))
+    messages.append({'role': 'user', 'content': goal})
     history = ExecutionGraph(goal=goal, tasks=dict(completed or {}))
     for index, task in enumerate(observations):
         args = task.args if task.literal_args else _resolve_refs(task.args, history, task.tool_id)
@@ -393,14 +424,17 @@ class Orchestrator:
         inference: dict | None = None,
         completed: dict[str, Task] | None = None,
         allow_empty: bool = False,
+        allow_response: bool = False,
+        on_text: Callable[[str], Awaitable[None]] | None = None,
     ) -> ExecutionGraph:
         if not engine_manager.active:
-            raise RuntimeError("No text model is loaded. Start one from the Chat tab first.")
+            raise RuntimeError("No text model is loaded. Choose a model in Chisel to continue.")
 
         active = engine_manager.active
 
-        specs, messages, native_tools = planning_input(active, goal, context, inference, completed)
-        if not specs:
+        specs, messages, native_tools = planning_input(active, goal, context, inference, completed,
+                                                       allow_response=allow_response)
+        if not specs and not allow_response:
             raise RuntimeError('No executable tools are enabled for this task. No tools ran.')
         from ..chat import model_payload
         tool_options = {'native_tools': native_tools} if native_tools is not None else {}
@@ -416,7 +450,8 @@ class Orchestrator:
             if active.engine == 'gguf' and getattr(active, 'runtime', {}).get('executable'):
                 # Native llama-server constrains decoding with this schema;
                 # it is not additional text in the model's prompt.
-                payload['response_format']['schema'] = plan_schema(specs)
+                payload['response_format']['schema'] = plan_schema(
+                    specs, allow_response=allow_response)
         try:
             async with connection() as client:
                 for attempt in range(2):
@@ -442,10 +477,14 @@ class Orchestrator:
                         payload["max_tokens"] = min(
                             payload.get("max_tokens") or available, available)
                     content = ''
+                    if on_text and native_tools is not None:
+                        await on_text('')
                     try:
                         resp = await _completion(
                             client, f"{active.base_url}/v1/chat/completions",
                             json={**payload, "messages": messages}, timeout=900,
+                            **({'on_text': on_text}
+                               if on_text and native_tools is not None else {}),
                         )
                         resp.raise_for_status()
                         choice = resp.json()["choices"][0]
@@ -453,11 +492,20 @@ class Orchestrator:
                         if choice.get("finish_reason") == "length":
                             raise ValueError("The plan was cut off. Use fewer, shorter steps.")
                         graph = (_graph_from_calls(choice['message'], goal, specs, completed,
-                            allow_empty, getattr(active, 'inference_profile', {}).get(
+                            allow_empty or allow_response,
+                            getattr(active, 'inference_profile', {}).get(
                                 'capabilities', {}).get('template', ''))
                                  if native_tools is not None else
                                  _graph_from_plan(_extract_json(content), goal, specs, completed,
-                                                   allow_empty=allow_empty))
+                                                   allow_empty=allow_empty or allow_response))
+                        if native_tools is None and allow_response:
+                            response = _extract_json(content).get('response')
+                            if response is not None and not isinstance(response, str):
+                                raise ValueError('The response must be text.')
+                            graph.response = response
+                        if allow_response and not allow_empty and not graph.tasks \
+                                and not (graph.response or '').strip():
+                            raise ValueError('No action or response returned.')
                         if native_tools is not None and not graph.tasks \
                                 and choice.get('finish_reason') == 'tool_calls':
                             raise ValueError('The backend reported a tool call without an action.')
@@ -508,6 +556,9 @@ class Orchestrator:
         Re-planning from the top would redo everything that succeeded, which on
         a task that writes files is not merely wasteful.
         """
+        if not graph.tasks:
+            await on_update(graph)
+            return graph
         budget = translate_effort(effort)
         observations = 0
         actions = 0
@@ -585,9 +636,14 @@ class Orchestrator:
                 try:
                     if before_action:
                         before_action(graph)
-                    task.output = await run_tool(task.tool_id, task.args if task.literal_args
-                                                else _resolve_refs(task.args, graph, task.tool_id))
+                    args = (task.args if task.literal_args
+                            else _resolve_refs(task.args, graph, task.tool_id))
+                    task.executed_args = args
+                    task.output = await run_tool(task.tool_id, args)
                     task.status = "completed"
+                    from .artifacts import recorded_artifacts
+
+                    task.artifacts = recorded_artifacts(task, args)
                 except (Denied, ApprovalRequired) as exc:
                     task.status = 'failed'
                     task.error = str(exc)
@@ -652,7 +708,7 @@ class Orchestrator:
         revised = await self.plan(json.dumps(request, ensure_ascii=False, separators=(',', ':')),
                                   context=graph.context, effort=effort,
                                   inference=graph.inference, completed=done,
-                                  allow_empty=not pending)
+                                  allow_empty=not pending, allow_response=not pending)
         names = _distinct_names(revised.tasks, {
             ident for ident, task in graph.tasks.items() if task.status != 'pending'
         }, f'o{attempt}_')

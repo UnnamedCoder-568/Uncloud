@@ -4036,6 +4036,23 @@ async def agent_preview_frame(run_id: str, request: Request) -> dict:
         raise HTTPException(status_code=409, detail=str(exc) or "Capture timed out") from None
 
 
+@app.get("/api/agent/runs/{run_id}/artifacts/{task_id}/{index}",
+         dependencies=[Depends(require_token)])
+def agent_artifact(run_id: str, task_id: str, index: int, request: Request) -> FileResponse:
+    from .agent.artifacts import artifact_path
+
+    with user_events.lock:
+        run = user_events.data['runs'].get(run_id, {})
+        if run.get('owner') != principal_of(request):
+            raise HTTPException(status_code=404, detail="No such result")
+        task = (run.get('graph') or {}).get('tasks', {}).get(task_id, {})
+        try:
+            target = artifact_path(task, index)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+    return FileResponse(str(target), filename=target.name, content_disposition_type='attachment')
+
+
 @app.delete("/api/agent/runs/{run_id}", dependencies=[Depends(require_token)])
 def cancel_agent_run(run_id: str, request: Request) -> dict:
     found = _agent_runs.get(run_id)
@@ -4118,7 +4135,11 @@ async def agent_ws(websocket: WebSocket) -> None:
                 defaults = user_events.data.get("inference", {}).get(owner, {}).get("defaults", {})
                 inference = {**defaults.get(f"model:{engine_manager.active.model_path}", {}),
                              **inference} if engine_manager.active else inference
-        graph = await orchestrator.plan(goal, context, effort=effort, inference=inference)
+        async def assistant_text(text: str) -> None:
+            await send({'type': 'assistant_text', 'text': text})
+
+        graph = await orchestrator.plan(goal, context, effort=effort, inference=inference,
+                                        allow_response=True, on_text=assistant_text)
 
         async def on_update(g: ExecutionGraph) -> None:
             user_events.run(run_id, owner, "running", g.to_dict())
@@ -4144,8 +4165,9 @@ async def agent_ws(websocket: WebSocket) -> None:
             await orchestrator.run(graph, on_update, effort=effort)
         failed = bool(graph.failed_tasks())
         user_events.run(run_id, owner, "failed" if failed else "done", graph.to_dict())
-        user_events.notify("failed" if failed else "completed", "chisel", run_id,
-                         owner=owner, run_id=run_id)
+        if graph.tasks:
+            user_events.notify("failed" if failed else "completed", "chisel", run_id,
+                               owner=owner, run_id=run_id)
         await send({"type": "done", "graph": graph.to_dict()})
     except asyncio.CancelledError:
         user_events.run(run_id, owner, "cancelled", graph.to_dict() if graph else None)

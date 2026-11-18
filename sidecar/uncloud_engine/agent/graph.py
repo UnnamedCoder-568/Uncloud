@@ -20,6 +20,8 @@ class Task:
     error: str | None = None
     recovered_by: list[str] = field(default_factory=list)
     literal_args: bool = False
+    executed_args: dict | None = None
+    artifacts: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -27,7 +29,8 @@ class Task:
             "args": self.args, "dependencies": self.dependencies, "status": self.status,
             "output": self.output, "error": self.error,
             "recovered_by": self.recovered_by,
-            "literal_args": self.literal_args,
+            "literal_args": self.literal_args, "artifacts": self.artifacts,
+            "executed_args": self.executed_args,
         }
 
 

@@ -81,6 +81,7 @@ class EventStore:
             ("runs", dict),
             ("preferences", dict),
             ("inference", dict),
+            ("work_conversations", dict),
         ):
             if not isinstance(self.data.get(key), shape):
                 self.data.pop(key, None)

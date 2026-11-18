@@ -75,7 +75,7 @@ def native_tool(spec: dict) -> dict:
     return {'type': 'function', 'function': {'name': spec['id'], 'parameters': parameters}}
 
 
-def plan_schema(specs: list[dict]) -> dict:
+def plan_schema(specs: list[dict], *, allow_response: bool = False) -> dict:
     """The same enabled tool contracts, enforced by native structured decoding."""
     def native(schema):
         if isinstance(schema, list):
@@ -95,7 +95,9 @@ def plan_schema(specs: list[dict]) -> dict:
         'dependencies': {'type': 'array', 'items': {'type': 'string'}},
     }, 'required': ['tool_id', 'args'], 'additionalProperties': False} for spec in specs]
     return {'type': 'object', 'properties': {
-        'tasks': {'type': 'object', 'additionalProperties': {'anyOf': variants}},
+        **({'response': {'type': 'string'}} if allow_response else {}),
+        'tasks': {'type': 'object',
+                  'additionalProperties': {'anyOf': variants} if variants else False},
         'start_node_ids': {'type': 'array', 'items': {'type': 'string'}},
     }, 'required': ['tasks'], 'additionalProperties': False}
 

@@ -124,8 +124,8 @@ def test_native_workflow_uses_real_tool_results_until_completion(tmp_path, monke
     async def completion(client, url, json, timeout):
         messages = json['messages']
         assert messages[0]['role'] == 'user'
-        assert messages[0]['content'].startswith('Perform and verify the whole workflow')
-        assert 'Retained handoff fact' in messages[0]['content']
+        assert messages[0]['content'] == 'Retained handoff fact'
+        assert messages[1]['content'].startswith('Perform and verify the whole workflow')
         if not initial_turn:
             initial_turn.append(messages[0])
         assert messages[0] == initial_turn[0]

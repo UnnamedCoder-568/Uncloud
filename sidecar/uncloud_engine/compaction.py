@@ -120,7 +120,7 @@ def transcript(messages: list[dict]) -> str:
     for index, message in enumerate(messages):
         if index in failed_users:
             continue
-        if message.get("role") not in {"user", "assistant"} or message.get("error"):
+        if message.get("role") not in {"user", "assistant", "tool"} or message.get("error"):
             continue
         content = message.get("content", "")
         if not isinstance(content, str):
@@ -131,6 +131,10 @@ def transcript(messages: list[dict]) -> str:
             if turn.get("role") == "tool" and isinstance(turn.get("content"), str)
         )
         row = {'role': message['role'], 'content': content}
+        if message.get('tool_calls'):
+            row['tool_calls'] = message['tool_calls']
+        if message.get('tool_call_id'):
+            row['tool_call_id'] = message['tool_call_id']
         if sources or tool_sources:
             row['sources'] = [value for value in (sources, tool_sources) if value]
         if message.get('files'):

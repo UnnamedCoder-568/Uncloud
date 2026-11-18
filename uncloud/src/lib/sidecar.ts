@@ -2161,3 +2161,11 @@ export async function cancelQuantize(id: string) { return apiPost(`/api/quantize
 export async function getImageTrainingTemplate(model = 'z-image-turbo') { return api<{ config: Record<string, unknown>; source: string }>(`/api/training/image/template?model=${encodeURIComponent(model)}`); }
 export async function prepareImageTraining(config: Record<string, unknown>) { return apiPost<{ examples: number; estimated_memory_gb: number; note: string }>('/api/training/image/prepare', { config }); }
 export async function startImageTraining(config: Record<string, unknown>, name: string) { return apiPost<TrainingJob>('/api/training/image/start', { config, name }); }
+
+/** An authenticated result from this user's completed action; no arbitrary file path. */
+export async function agentArtifactBlob(runId: string, taskId: string, index: number): Promise<Blob> {
+  const url = `${await baseUrl()}/api/agent/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(taskId)}/${index}`;
+  const response = await fetch(url, { headers: await authHeaders() });
+  if (!response.ok) throw new Error('This result is no longer available or has changed. Ask Chisel to inspect it again.');
+  return response.blob();
+}

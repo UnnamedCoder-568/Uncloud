@@ -99,3 +99,22 @@ def test_nonstreaming_json_backend_remains_supported():
                                         json={'stream': True}, timeout=5)
             return response.json()
     assert asyncio.run(exercise())['choices'][0]['finish_reason'] == 'stop'
+
+
+def test_live_reply_streams_text_but_never_reasoning_or_tool_arguments():
+    stream = Stream([
+        chunk(reasoning_content='private'), chunk(content='Hello'), chunk(content=' there'),
+        chunk(tool_calls=[{'index': 0, 'function': {'name': 'fs_read', 'arguments': '{}'}}]),
+        {'choices': [{'delta': {}, 'finish_reason': 'tool_calls'}]},
+    ])
+    received = []
+    async def on_text(text):
+        received.append(text)
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, headers={'content-type': 'text/event-stream'},
+                                           stream=stream))) as client:
+            await completion(client, 'http://local', json={}, timeout=5, on_text=on_text)
+    asyncio.run(exercise())
+    assert received == ['Hello', ' there']
+    assert stream.closed

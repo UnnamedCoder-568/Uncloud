@@ -7,6 +7,14 @@ from uncloud_engine.inference_controls import apply, discover, validate
 from uncloud_engine.user_events import EventStore
 
 
+@pytest.fixture(autouse=True)
+def isolated_event_key(monkeypatch):
+    # Persistence tests must never depend on or modify the user's OS keychain.
+    import secrets
+    key = secrets.token_bytes(32)
+    monkeypatch.setattr('uncloud_engine.user_events.vault.key', lambda: key)
+
+
 def active(fields=None, levels=None):
     return SimpleNamespace(
         engine="mlx",

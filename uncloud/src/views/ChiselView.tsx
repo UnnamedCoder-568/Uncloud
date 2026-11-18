@@ -1,592 +1,413 @@
-import InferenceControls from '../components/InferenceControls';
-import { useInference } from '../lib/inference';
-import AgentLivePreview from '../components/AgentLivePreview';
-import AutoGrowTextarea from "../components/AutoGrowTextarea";
-import ActivityOrb from '../components/ActivityOrb';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, XCircle, Circle, Send, ShieldAlert, Cpu, Square, MessagesSquare, AudioLines, Copy, NotebookPen, Check } from 'lucide-react';
-import { apiPost, agentSocket, cancelAgentRun, getLibrary, startEngine, engineStatus, saveNote } from '../lib/sidecar';
-import { compactAvailable } from '../lib/context';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Copy, Send, Square, AudioLines, ShieldAlert, NotebookPen } from 'lucide-react';
+import { api, apiPost, agentSocket, cancelAgentRun, getLibrary, startEngine, engineStatus, saveNote, agentArtifactBlob } from '../lib/sidecar';
 import type { LocalModel } from '../lib/sidecar';
+import { readWorkSession, decodeWorkSession, workContext, WORK_SESSION_KEY } from '../lib/chisel';
+import type { AgentGraph, WorkTurn, WorkSession } from '../lib/chisel';
+import { useInference } from '../lib/inference';
+import { useSettings } from '../lib/useSettings';
+import { onLibraryChange } from '../lib/library-changed';
+import { onHandoffSignal, takeHandoff } from '../lib/handoff';
+import { describeTalk, useTalk } from '../lib/useTalk';
+import { compactAvailable } from '../lib/context';
+import { downloadBlob } from '../lib/platform';
+import ImagePreview from '../components/ImagePreview';
+import PdfPreview from '../components/PdfPreview';
+import { formatToolOutput } from '../lib/tool-output';
+import AutoGrowTextarea from '../components/AutoGrowTextarea';
+import InferenceControls from '../components/InferenceControls';
+import AgentLivePreview from '../components/AgentLivePreview';
+import ActivityOrb from '../components/ActivityOrb';
+import Markdown from '../components/Markdown';
+import PendingInteractions from '../components/PendingInteractions';
 import Dictate from '../components/Dictate';
 import ReplyVoice from '../components/ReplyVoice';
 import AddFromDisk from '../components/AddFromDisk';
-import { onLibraryChange } from '../lib/library-changed';
-import { describeTalk, useTalk } from '../lib/useTalk';
-import { useSettings } from '../lib/useSettings';
-import { onHandoffSignal, takeHandoff } from '../lib/handoff';
-import { printerSound } from '../lib/printer-sound';
-import { formatToolOutput } from '../lib/tool-output';
-import Markdown from '../components/Markdown';
-import PendingInteractions from '../components/PendingInteractions';
 
-interface AgentTask {
-  id: string;
-  description: string;
-  tool_id: string;
-  args: Record<string, unknown>;
-  dependencies: string[];
-  status: 'pending' | 'in_progress' | 'completed' | 'failed';
-  output: string | null;
-  error: string | null;
-  recovered_by?: string[];
-}
-interface AgentGraph {
-  goal: string;
-  tasks: Record<string, AgentTask>;
-  start_node_ids: string[];
-  response?: string | null;
-}
-
-function taskOrbState(toolId: string) {
-  if (toolId.startsWith('web_') || toolId.includes('search')) return 'searching' as const;
-  if (toolId.includes('image') || toolId.includes('write') || toolId.includes('create')) return 'shaping' as const;
-  if (toolId.includes('browser') || toolId.includes('connect')) return 'connecting' as const;
-  return 'solving' as const;
-}
-
-function TaskOutput({ task }: { task: AgentTask }) {
+function CopyMessage({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const output = task.output ?? '';
-  if (!output) return null;
-  const formatted = formatToolOutput(output);
-  const shown = formatted.length > 12_000
-    ? `${formatted.slice(0, 12_000)}\n\n(output clipped on screen)` : formatted;
-  return (
-    <div className="mt-2 rounded-lg bg-[var(--bg-inset)] p-3 overflow-x-auto">
-      <pre className="whitespace-pre-wrap break-words text-xs font-mono">{shown}</pre>
-      <div className="mt-2 flex items-center gap-1 text-[10px] text-[var(--text-faint)]">
-        <button className="pill h-7 px-2" onClick={async () => {
-          await navigator.clipboard.writeText(output);
-          setCopied(true); setTimeout(() => setCopied(false), 1400);
-        }}>{copied ? <Check size={11} /> : <Copy size={11} />} {copied ? 'Copied' : 'Copy'}</button>
-        <button className="pill h-7 px-2" onClick={async () => {
-          await saveNote(`${task.description.slice(0, 72)} · ${new Date().toLocaleString()}`, output);
-          setSaved(true); setTimeout(() => setSaved(false), 1800);
-        }}>{saved ? <Check size={11} /> : <NotebookPen size={11} />} {saved ? 'Saved' : 'Note'}</button>
-      </div>
-    </div>
-  );
+  return <button aria-label="Copy message" className="pill h-7 text-xs opacity-0 group-hover:opacity-100 focus:opacity-100 max-md:opacity-100"
+    onClick={async () => { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1400); }}>
+    {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? 'Copied' : 'Copy'}
+  </button>;
 }
 
-/** What to say when a spoken goal finishes: how it went, and the result of
- *  the last step, briefly — the whole output is on the screen. */
-function spokenOutcome(graph: AgentGraph): string {
+function FileResult({ runId, taskId, index, file }: {
+  runId: string; taskId: string; index: number; file: { name: string; size: number };
+}) {
+  const [url, setUrl] = useState('');
+  const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const image = /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+  const pdf = /\.pdf$/i.test(file.name);
+  useEffect(() => {
+    if (!preview) return;
+    let dead = false;
+    let objectUrl = '';
+    void agentArtifactBlob(runId, taskId, index).then(blob => {
+      if (dead) return;
+      if (pdf) setPdfBlob(blob);
+      else { objectUrl = URL.createObjectURL(blob); setUrl(objectUrl); }
+    }).catch(e => { if (!dead) setError(String(e)); });
+    return () => { dead = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [preview, runId, taskId, index, pdf]);
+  return <div className="card p-3 my-3 min-w-0">
+    <p className="text-sm break-words">{file.name} <span className="text-xs faint">{(file.size / 1024).toFixed(1)} KB</span></p>
+    <div className="flex gap-2 mt-2">
+      {(image || pdf) && <button className="pill text-xs" onClick={() => setPreview(v => !v)}>{preview ? 'Hide preview' : 'Preview'}</button>}
+      <button className="pill text-xs" disabled={busy} onClick={async () => {
+        setBusy(true); setError('');
+        try { downloadBlob(await agentArtifactBlob(runId, taskId, index), file.name); }
+        catch (e) { setError(String(e)); } finally { setBusy(false); }
+      }}>{busy ? 'Preparing…' : 'Download'}</button>
+    </div>
+    {preview && url && image && <ImagePreview src={url} alt={file.name} name={file.name} className="max-h-80 object-contain" />}
+    {preview && pdfBlob && pdf && <PdfPreview blob={pdfBlob} name={file.name} />}
+    {error && <p role="alert" className="text-xs text-rose-400 mt-2">{error}</p>}
+  </div>;
+}
+
+function WorkResult({ graph, complete, runId }: { graph?: AgentGraph | null; complete: boolean; runId: string }) {
+  const [noteError, setNoteError] = useState('');
+  if (!graph) return null;
   const tasks = Object.values(graph.tasks);
-  if (!tasks.length) return 'I could not make a plan for that.';
-  const failed = tasks.filter((t) => t.status === 'failed' && !t.recovered_by?.length);
-  const dependedOn = new Set(tasks.flatMap((t) => t.dependencies));
-  const last = [...tasks].reverse().find((t) => !dependedOn.has(t.id) && t.output);
-  const plain = (text: string) => text.replace(/[#*_`>|[\]]/g, ' ').replace(/\s+/g, ' ').trim();
-  const output = graph.response || last?.output;
-  const result = output ? plain(output).slice(0, 400) : '';
-  if (failed.length) {
-    return `Done, but ${failed.length} of ${tasks.length} steps failed. ${plain(failed[0].error ?? '')}`.trim();
-  }
-  return result ? `Done. ${result}` : `Done. All ${tasks.length} steps finished.`;
+  return <>
+    {tasks.length > 0 && <details className="my-3" open={tasks.some(t => t.status === 'in_progress' || t.status === 'failed')}>
+      <summary className="cursor-pointer text-xs muted">Work details · {tasks.filter(t => t.status === 'completed').length}/{tasks.length} actions completed</summary>
+      <div className="flex flex-col gap-3 mt-3">
+        {tasks.map(task => <section key={task.id} className="rounded-xl border border-[var(--border-soft)] p-3 min-w-0">
+          <p className="text-sm">{task.description || task.tool_id}</p>
+          <span className="text-[10px] faint">{task.tool_id} · {task.status}</span>
+          {task.output && <details className="mt-2"><summary className="text-xs cursor-pointer muted">Result</summary>
+            <pre className="whitespace-pre-wrap break-words text-xs font-mono overflow-x-auto mt-2">{formatToolOutput(task.output)}</pre>
+            <div className="group flex items-center gap-2"><CopyMessage text={task.output} />
+              <button className="pill h-7 text-xs" onClick={async () => {
+                try { await saveNote(task.description || task.tool_id, task.output!); setNoteError('Note saved.'); }
+                catch (e) { setNoteError(String(e)); }
+              }}><NotebookPen size={12} /> Note</button>
+            </div>
+          </details>}
+          {task.error && <p className="text-xs text-rose-400 mt-2">{task.error}</p>}
+          {!!task.recovered_by?.length && <p className="text-xs muted">Recovered in later steps.</p>}
+        </section>)}
+      </div>
+    </details>}
+    {tasks.flatMap(task => (task.artifacts ?? []).map((file, index) =>
+      <FileResult key={`${task.id}-${index}`} runId={runId} taskId={task.id} index={index} file={file} />))}
+    {graph.response && <Markdown>{graph.response}</Markdown>}
+    {complete && tasks.length === 0 && <p className="text-[10px] faint mt-2">No tools used</p>}
+    {noteError && <p className="text-xs muted" role="status">{noteError}</p>}
+  </>;
 }
 
 export default function ChiselView() {
+  const [session, setSession] = useState(readWorkSession);
+  const [restored, setRestored] = useState(false);
+  const persistable = useRef(false);
+  const saves = useRef(Promise.resolve());
+  const sessionRef = useRef(session); sessionRef.current = session;
   const [goal, setGoal] = useState('');
-  const [graph, setGraph] = useState<AgentGraph | null>(null);
-  const [phase, setPhase] = useState<'idle' | 'planning' | 'running' | 'done' | 'error'>('idle');
-  const [error, setError] = useState<string | null>(null);
-  const settings = useSettings();
-  const deviceAccess = settings?.agent_device_access ?? true;
-  const wsRef = useRef<WebSocket | null>(null);
-  const runIdRef = useRef<string | null>(null);
-  const runEpoch = useRef(0);
-  //: Whether the last close was asked for. A close the user requested
-  //  must not be reported as the engine having died.
-  const stopped = useRef(false);
-  //: The conversation a handed-over goal came from, held in a ref rather than
-  //  state: it is read once when the socket opens and never rendered, so
-  //  putting it in state would only cost a re-render per handoff.
-  const contextRef = useRef<{ role: string; content: string }[]>([]);
-  const handoffModelRef = useRef<{ path: string; engine: string; name: string } | null>(null);
-  const [handedOver, setHandedOver] = useState(0);
-
-  // The agent plans with whichever text model the engine has loaded. That was
-  // invisible here, so an unloaded engine looked like a broken agent.
-  const [textModels, setTextModels] = useState<LocalModel[]>([]);
-  const [loaded, setLoaded] = useState<string | null>(null);
-  const inference = useInference(loaded);
+  const [models, setModels] = useState<LocalModel[]>([]);
+  const [loaded, setLoaded] = useState('');
+  const [selected, setSelected] = useState(() => {
+    try { return localStorage.getItem('uncloud.chisel.model') || ''; } catch { return ''; }
+  });
   const [loading, setLoading] = useState(false);
-  const [contextUsage, setContextUsage] = useState<{ used: number | null; limit: number } | null>(null);
-  const [compacting, setCompacting] = useState(false);
-  const [compactMemory, setCompactMemory] = useState('');
-  const [originalHandoff, setOriginalHandoff] = useState('');
-
-  const readState = useCallback(async () => {
-    const [ms, st] = await Promise.all([
-      getLibrary().catch(() => [] as LocalModel[]),
-      engineStatus().catch(() => null),
-    ]);
-    setTextModels(ms.filter((m) => m.category === 'text' && m.ready));
-    setLoaded(st?.running ? st.model_path ?? null : null);
-  }, []);
-
-  useEffect(() => { readState(); }, [readState]);
-  // A printer must not outlive the view it was describing.
-  useEffect(() => () => printerSound.stop(), []);
-  useEffect(() => onLibraryChange(() => { void readState(); }), [readState]);
-
-  async function loadModel(m: LocalModel) {
-    setLoading(true);
-    try {
-      await startEngine(m.path, m.engine);
-      await readState();
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  //: Settled when a run ends, with what to say about it. Only a spoken goal
-  //  waits on this; typing a goal never does.
-  const settle = useRef<((spoken: string) => void) | null>(null);
-  function finish(spoken: string) {
-    settle.current?.(spoken);
-    settle.current = null;
-  }
-
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [error, setError] = useState('');
+  const [storageError, setStorageError] = useState('');
+  const [runId, setRunId] = useState<string | null>(null);
+  const runRef = useRef<string | null>(null);
+  const epoch = useRef(0);
+  const wsRef = useRef<WebSocket | null>(null);
+  const end = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const settle = useRef<((text: string) => void) | null>(null);
+  const inference = useInference(loaded);
+  const settings = useSettings();
   const [voice, setVoice] = useState(() => {
     try { return localStorage.getItem('uncloud.chisel.voice') || 'bm_george'; } catch { return 'bm_george'; }
   });
-  useEffect(() => {
-    try { localStorage.setItem('uncloud.chisel.voice', voice); } catch { /* storage refused */ }
-  }, [voice]);
+  const [usage, setUsage] = useState<{ used: number | null; limit: number } | null>(null);
+  const [compacting, setCompacting] = useState(false);
 
-  /** Talk to Chisel: a spoken goal is run, and the outcome is read back, then
-   *  it listens for the next one. */
-  const talk = useTalk(voice, (said) => new Promise<string>((resolve) => {
-    setGoal(said);
-    settle.current = resolve;
-    void run(said);
-  }));
+  useEffect(() => () => {
+    epoch.current++;
+    wsRef.current?.close();
+    settle.current?.('Conversation closed. Work remains with the engine.');
+    settle.current = null;
+  }, []);
 
-  //: How much of the agent's output has been seen. Chisel is handed whole
-  //  graphs rather than a stream of words, so "the model is writing" is the
-  //  total getting longer — and a step that runs a command in silence should
-  //  not sound like one that is typing.
-  const written = useRef(0);
-
-  function clatter(graph: AgentGraph) {
-    const total = Object.values(graph.tasks ?? {})
-      .reduce((n, task) => n + (task.output?.length ?? 0), 0);
-    if (total <= written.current) return;
-    written.current = total;
-    printerSound.writing();
-  }
-
-  async function run(override?: string) {
-    const target = (override ?? goal).trim();
-    if (!target || phase === 'planning' || phase === 'running') {
-      finish(target ? 'I am still working on the last goal.' : '');
-      return;
-    }
-    setError(null);
-    setGraph(null);
-    stopped.current = false;
-    written.current = 0;
-    printerSound.prepare();   // while this is still the Run gesture
-    setPhase('planning');
-    const epoch = ++runEpoch.current;
-    const runId = crypto.randomUUID().replaceAll('-', '');
-    runIdRef.current = runId;
-    try {
-      const handedModel = handoffModelRef.current;
-      if (handedModel) {
-        const current = await engineStatus().catch(() => null);
-        if (!current?.running || current.model_path !== handedModel.path) {
-          await startEngine(handedModel.path, handedModel.engine);
-          await readState();
-        }
-      }
-    } catch (e) {
-      const message = `Could not load the model from Chat: ${String(e).replace(/^Error:\s*/, '')}`;
-      setError(message);
-      setPhase('error');
-      finish(message);
-      return;
-    }
-    const ws = await agentSocket();
-    wsRef.current = ws;
-    // Any message means the socket worked, so anything onerror reports after
-    // that is the close, not a failure to connect. Without this the generic
-    // "connection lost" overwrites whatever the engine actually said — a failed
-    // task, or "no text model is loaded".
-    let spoke = false;
-    ws.onopen = () => ws.send(JSON.stringify({
-      run_id: runId,
-      goal: target,
-      // The conversation this was handed over from, when it was. Background
-      // for the planner, so it does not plan from one sentence in isolation.
-      context: contextRef.current,
-      inference: inference.values,
-      inherit_defaults: false,
-    }));
-    ws.onmessage = (ev) => {
-      if (epoch !== runEpoch.current) return;
-      spoke = true;
-      const msg = JSON.parse(ev.data);
-      if (msg.type === 'planning') setPhase('planning');
-      if (msg.type === 'approval' || msg.type === 'question') { window.dispatchEvent(new Event('uncloud.interaction')); }
-      if (msg.type === 'graph') {
-        setGraph(msg.graph);
-        clatter(msg.graph);
-        setPhase('running');
-      }
-      if (msg.type === 'done') {
-        setGraph(msg.graph);
-        const failed = (Object.values(msg.graph.tasks) as AgentTask[])
-          .filter(task => task.status === 'failed' && !task.recovered_by?.length);
-        setPhase(failed.length ? 'error' : 'done');
-        if (failed.length) setError('Some steps need attention. Review the results below.');
-        printerSound.stop();
-        finish(spokenOutcome(msg.graph));
-      }
-      if (msg.type === 'error') {
-        setError(msg.message);
-        setPhase('error');
-        printerSound.stop();
-        finish(`That did not work. ${msg.message}`);
-      }
-      if (msg.type === 'cancelled') {
-        if (msg.graph) setGraph(msg.graph);
-        setPhase('idle');
-        printerSound.stop();
-        finish('');
-      }
-    };
-    ws.onerror = () => {
-      if (epoch !== runEpoch.current) return;
-      if (spoke) return;
-      setError('Connection to Uncloud engine lost');
-      setPhase('error');
-      finish('I lost the connection to the engine.');
-    };
-    // A clean close fires onclose, NOT onerror. Without this the view sat in
-    // "planning" for ever with no spinner and no message, because nothing
-    // moved it out of that state — which is how a dropped socket became a
-    // blank screen.
-    ws.onclose = () => {
-      if (epoch !== runEpoch.current) return;
-      setPhase((current) => {
-        if (current === 'planning' || current === 'running') {
-          // A close the user asked for is not a fault, and must not be
-          // reported as one.
-          if (stopped.current) { finish(''); return 'idle'; }
-          finish('The engine stopped before the plan finished.');
-          setError('The engine stopped before the plan finished. '
-                   + 'It may have run out of memory loading the planning model.');
-          return 'error';
-        }
-        return current;
+  const context = [...session.background, ...workContext(session.turns.slice(session.contextStart))];
+  const contextRef = useRef(context); contextRef.current = context;
+  function record(id: string, update: Partial<WorkTurn>) {
+    setSession(previous => {
+      let changed = false;
+      const turns = previous.turns.map(turn => {
+        if (turn.id !== id || Object.entries(update).every(([key, value]) =>
+          JSON.stringify(turn[key as keyof WorkTurn]) === JSON.stringify(value))) return turn;
+        changed = true;
+        return { ...turn, ...update };
       });
-    };
+      return changed ? { ...previous, turns } : previous;
+    });
   }
-
-  /** Stop the run.
-   *
-   *  A plan can take minutes, and a plan going the wrong way is obvious long
-   *  before it finishes. Without this the only way out was to close the
-   *  window, which loses the whole conversation with it.
-   */
-  function stop() {
-    stopped.current = true;
-    runEpoch.current += 1;
-    if (runIdRef.current) void cancelAgentRun(runIdRef.current).catch(() => {});
-    runIdRef.current = null;
-    try { wsRef.current?.close(); } catch { /* already gone */ }
-    wsRef.current = null;
-    setPhase('idle');
-    setError(null);
+  function finish(text: string) {
+    busyRef.current = false; setBusy(false);
+    settle.current?.(text); settle.current = null;
   }
-
-  const busy = phase === 'planning' || phase === 'running';
+  async function readState() {
+    const [library, status] = await Promise.all([getLibrary(), engineStatus()]);
+    setModels(library.filter(m => m.category === 'text' && m.ready));
+    setLoaded(status.running ? status.model_path || '' : '');
+    return status;
+  }
+  useEffect(() => {
+    void readState().catch(e => setError(String(e)));
+    return onLibraryChange(() => { void readState().catch(e => setError(String(e))); });
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    void api<WorkSession>('/api/agent/conversation').then(value => {
+      if (!alive) return;
+      // Migrate an earlier local preview only when the encrypted shelf is empty.
+      setSession(value.turns?.length ? decodeWorkSession(value) : readWorkSession());
+      persistable.current = true; setRestored(true);
+    }).catch(() => {
+      if (!alive) return;
+      setStorageError('Saved conversation could not be opened. New messages will stay in this window.');
+      setRestored(true);
+    });
+    return () => { alive = false; };
+  }, []);
+  function persist(value: WorkSession) {
+    saves.current = saves.current.then(async () => {
+      try {
+        await apiPost('/api/agent/conversation', value);
+        localStorage.removeItem(WORK_SESSION_KEY);
+        setStorageError('');
+      } catch { setStorageError('Conversation could not be saved. Keep this window open.'); }
+    });
+  }
+  useEffect(() => {
+    if (!restored || !persistable.current) return;
+    const timer = setTimeout(() => persist(session), 150);
+    return () => clearTimeout(timer);
+  }, [session, restored]);
+  useEffect(() => () => {
+    if (persistable.current) persist(sessionRef.current);
+  }, []);
+  useEffect(() => {
+    try { localStorage.setItem('uncloud.chisel.model', selected); localStorage.setItem('uncloud.chisel.voice', voice); }
+    catch { /* Optional preferences. */ }
+  }, [selected, voice]);
+  useEffect(() => {
+    if (following.current) end.current?.scrollIntoView?.({ block: 'end' });
+  }, [session, busy, error]);
   useEffect(() => {
     if (!loaded || busy || compacting) return;
-    let alive = true;
+    const controller = new AbortController();
     const timer = setTimeout(() => {
       void apiPost<{ used: number | null; limit: number }>('/api/agent/context', {
         goal, context: contextRef.current, inference: inference.values,
-      }).then(value => { if (alive) setContextUsage(value); }).catch(() => { if (alive) setContextUsage(null); });
+      }, controller.signal).then(setUsage).catch(() => { if (!controller.signal.aborted) setUsage(null); });
     }, 550);
-    return () => { alive = false; clearTimeout(timer); };
-  }, [loaded, busy, compacting, goal, handedOver, inference.values]);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [loaded, busy, compacting, goal, session, inference.values]);
 
-  async function compactHandoff() {
-    setCompacting(true);
-    try {
-      const value = await apiPost<{ summary: string }>('/api/context/compact', {
-        messages: contextRef.current, inference: inference.values,
-      });
-      const proposed = [{ role: 'user', content: `Earlier conversation memory:\n${value.summary}` }];
-      const after = await apiPost<{ used: number | null; limit: number }>('/api/agent/context', {
-        goal, context: proposed, inference: inference.values,
-      });
-      if (after.used == null || contextUsage?.used == null || after.used >= contextUsage.used)
-        throw new Error('The summary did not reduce context; the original handoff is preserved.');
-      if (!originalHandoff) setOriginalHandoff(JSON.stringify(contextRef.current, null, 2));
-      contextRef.current = proposed;
-      setHandedOver(1); setCompactMemory(value.summary); setContextUsage(after);
-    } catch (e) { setError(String(e)); } finally { setCompacting(false); }
+  async function loadModel(model: LocalModel) {
+    if (busyRef.current || loading) return;
+    setSelected(model.path); setLoading(true); setError('');
+    try { await startEngine(model.path, model.engine); await readState(); }
+    catch (e) {
+      setError(`Could not load ${model.name}: ${String(e)}`);
+      await readState().catch(() => setLoaded(''));
+    }
+    finally { setLoading(false); }
   }
-  //: A conversation handed over from Chat. The goal goes in the field so it
-  //  is visible and editable, the conversation rides along as background, and
-  //  the work starts — the point of handing over is not to arrive at a filled
-  //  form and have to press a button.
+
+  async function run(override?: string, handedModel?: { path: string; engine: string }) {
+    const target = (override ?? goal).trim();
+    if (!target || !restored || busyRef.current || loading || compacting) return;
+    following.current = true;
+    busyRef.current = true; setBusy(true); setError(''); setGoal('');
+    const currentEpoch = ++epoch.current;
+    const id = crypto.randomUUID().replaceAll('-', '');
+    runRef.current = id; setRunId(id);
+    const previous = contextRef.current;
+    setSession(s => ({ ...s, turns: [...s.turns, { id, goal: target, status: 'working' }] }));
+    let terminal = false;
+    let responseText = '';
+    function fail(message: string) {
+      if (currentEpoch !== epoch.current || terminal) return;
+      terminal = true; record(id, { status: 'error', error: message }); finish(message);
+    }
+    try {
+      const current = await engineStatus();
+      const desired = handedModel || models.find(m => m.path === selected);
+      if (selected && !desired && selected !== current.model_path)
+        throw new Error('The selected model is unavailable. Choose another model.');
+      if (desired && (!current.running || current.model_path !== desired.path)) {
+        setLoading(true); await startEngine(desired.path, desired.engine);
+      } else if (!current.running) throw new Error('Choose a model to continue.');
+      const ready = await readState(); setLoading(false);
+      if (!ready.running || (desired && ready.model_path !== desired.path))
+        throw new Error('The selected model did not finish loading. Choose a model and try again.');
+      if (currentEpoch !== epoch.current) return;
+      const ws = await agentSocket();
+      if (currentEpoch !== epoch.current) { ws.close(); return; }
+      wsRef.current = ws;
+      ws.onopen = () => ws.send(JSON.stringify({ run_id: id, goal: target, context: previous,
+        inference: inference.values, inherit_defaults: false }));
+      ws.onmessage = ev => {
+        if (currentEpoch !== epoch.current || terminal) return;
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'approval' || msg.type === 'question') window.dispatchEvent(new Event('uncloud.interaction'));
+          if (msg.type === 'assistant_text' && typeof msg.text === 'string') {
+            responseText = msg.text === '' ? '' : responseText + msg.text;
+            record(id, { graph: { goal: target, tasks: {}, start_node_ids: [], response: responseText } });
+          }
+          if (msg.type === 'graph') record(id, { graph: { ...msg.graph, response: msg.graph.response || responseText } });
+          if (msg.type === 'done') {
+            terminal = true;
+            const graph: AgentGraph = { ...msg.graph, response: msg.graph.response || responseText };
+            const failed = Object.values(graph.tasks).some(t => t.status === 'failed' && !t.recovered_by?.length);
+            record(id, { graph, status: failed ? 'error' : 'done',
+              error: failed ? 'Some actions need attention. Review the work details.' : null });
+            finish(graph.response || (failed ? 'Some actions need attention.' : 'Work finished. Review the results.'));
+          }
+          if (msg.type === 'error') fail(msg.message);
+          if (msg.type === 'cancelled') {
+            terminal = true; record(id, { status: 'stopped', ...(msg.graph ? { graph: msg.graph } : {}) }); finish('Stopped.');
+          }
+        } catch { fail('Could not read the engine response. Recorded actions are preserved.'); }
+      };
+      ws.onerror = () => fail('Connection to the engine was interrupted. Review recorded actions before retrying.');
+      ws.onclose = () => fail('Connection closed before completion. Recorded actions are preserved; check progress before retrying.');
+    } catch (e) { setLoading(false); fail(String(e).replace(/^Error:\s*/, '')); }
+  }
+  const runLatest = useRef(run); runLatest.current = run;
+  const talk = useTalk(voice, said => new Promise<string>(resolve => {
+    settle.current = resolve; void runLatest.current(said);
+  }));
+
+  async function stop() {
+    if (!runRef.current || loading) return;
+    const id = runRef.current;
+    try { await cancelAgentRun(id); }
+    catch (e) { setError(`Could not confirm cancellation: ${String(e)}. The work may still be running.`); return; }
+    epoch.current++; wsRef.current?.close();
+    record(id, { status: 'stopped' }); finish('Stopped.');
+  }
   useEffect(() => {
     const claim = () => {
       const handoff = takeHandoff();
-      if (!handoff) return;
-      setGoal(handoff.goal);
+      if (!handoff || busyRef.current) return;
+      setSession(s => ({ ...s, background: handoff.context, contextStart: s.turns.length }));
       contextRef.current = handoff.context;
-      handoffModelRef.current = handoff.model ?? null;
-      setHandedOver(handoff.context.length);
-      void run(handoff.goal);
+      if (handoff.model) setSelected(handoff.model.path);
+      void runLatest.current(handoff.goal, handoff.model ?? undefined);
     };
-    // On mount as well as on the signal: the first handoff is what CREATES
-    // this view, so the signal fires before there is anything here to hear it.
-    claim();
-    return onHandoffSignal(claim);
-    // run is redefined every render, and depending on it would resubscribe on
-    // every keystroke; the subscription must outlive that.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
+    if (!restored) return;
+    claim(); return onHandoffSignal(claim);
+  }, [restored]);
   useEffect(() => {
     const progress = (event: Event) => {
       const runs = (event as CustomEvent<Array<{ id: string; status: string; graph?: AgentGraph }>>).detail;
-      const current = runs?.find(r => r.id === runIdRef.current) ??
-        (!runIdRef.current ? runs?.find(r => ['running', 'waiting'].includes(r.status)) : undefined);
+      const current = runs?.find(r => r.id === runRef.current ||
+        (!runRef.current && sessionRef.current.turns.at(-1)?.id === r.id));
       if (!current) return;
-      runIdRef.current = current.id;
-      if (current.graph) setGraph(current.graph);
-      if (['running', 'waiting'].includes(current.status)) setPhase('running');
-      if (current.status === 'done') setPhase('done');
-      if (current.status === 'failed') setPhase('error');
-      if (current.status === 'cancelled') setPhase('idle');
+      runRef.current = current.id; setRunId(current.id);
+      const working = ['planning', 'running', 'waiting'].includes(current.status);
+      record(current.id, { ...(current.graph ? { graph: current.graph } : {}),
+        status: working ? 'working' : current.status === 'done' ? 'done' : current.status === 'cancelled' ? 'stopped' : 'error',
+        ...(working || current.status === 'done' ? { error: null } : {}) });
+      if (working) { busyRef.current = true; setBusy(true); }
+      else finish(current.graph?.response || 'Review the recorded results.');
     };
     window.addEventListener('uncloud.agent-progress', progress);
     return () => window.removeEventListener('uncloud.agent-progress', progress);
   }, []);
 
-  const orderedTasks = graph ? Object.values(graph.tasks) : [];
-
-  return (
-    <div className="h-full flex flex-col chisel-workspace">
-      <header className="px-6 pt-5 pb-4 border-b border-[var(--border-soft)]">
-        <h1 className="text-2xl font-semibold mb-1">Chisel</h1>
-        <p className="text-xs text-[var(--text-faint)]">
-          Give it a goal — it plans the work with your local model and carries it out with real tools. Hand a conversation over from Chat and it picks up where you left off.
-        </p>
-        {!deviceAccess && (
-          <div className="flex items-center gap-1.5 text-[11px] text-amber-400/90 mt-2">
-            <ShieldAlert size={12} /> File tools stay in the Uncloud workspace. Shell and desktop controls are blocked until full device access is enabled; approvals still apply.
-          </div>
-        )}
-
-      </header>
-
-      <details className="mx-6 mt-3 text-xs"><summary className="cursor-pointer text-[var(--text-dim)]">Model controls · separate from tool permissions</summary>
-        <div className="my-3 max-w-2xl"><InferenceControls info={inference.info} values={inference.values}
-          onChange={inference.setValues} onRefresh={inference.refresh} /></div></details>
-      <AgentLivePreview runId={runIdRef.current} active={busy} />
-      <div className="flex-1 overflow-y-auto px-6 py-5">
-        {!graph && phase === 'idle' && (
-          <div className="h-full flex items-center justify-center text-[var(--text-faint)] text-sm">
-            Give Chisel a goal. Its plan and progress will appear here.
-          </div>
-        )}
-        {phase === 'planning' && (
-          <div className="flex items-center gap-2 text-sm text-[var(--text-dim)]">
-            <ActivityOrb state="working" size={20} label="Planning tasks…" /> Mapping the mission · planning tasks…
-          </div>
-        )}
-        {error && (
-          <div className="flex items-center gap-2 text-sm text-rose-400 card p-3 border-rose-900/40">
-            <XCircle size={14} /> {error}
-          </div>
-        )}
-
-        {/* A plan with no steps rendered as an empty page: the model returned
-            nothing usable and the interface said nothing at all. Whatever else
-            is true, the user asked for something and deserves an answer. */}
-        {graph && orderedTasks.length === 0 && phase !== 'planning' && (
-          <div className="max-w-[768px] card p-4 flex flex-col gap-2">
-            <div className="flex items-center gap-2 text-sm text-amber-400">
-              <XCircle size={14} /> No plan came back
-            </div>
-            <p className="text-xs text-[var(--text-dim)] leading-relaxed">
-              The planning model did not produce any steps for this goal. That
-              usually means the goal needs a tool Uncloud does not have, or the
-              model is too small to plan it. Uncloud can search and read the
-              web, read and write files, run shell commands and inspect a
-              browser's console — it cannot drive another application's
-              interface.
-            </p>
-            <p className="text-xs text-[var(--text-faint)]">
-              Try a smaller, more concrete goal, or a larger planning model.
-            </p>
-          </div>
-        )}
-
-        {graph && orderedTasks.length > 0 && (
-          <div className="max-w-[768px] flex flex-col gap-3">
-            {orderedTasks.map((task) => (
-              <div key={task.id} className="card p-4 flex gap-3">
-                <div className="pt-0.5">
-                  {task.status === 'completed' && <CheckCircle2 size={16} className="text-emerald-400" />}
-                  {task.status === 'failed' && <XCircle size={16} className={task.recovered_by?.length ? 'text-[var(--text-faint)]' : 'text-rose-400'} />}
-                  {task.status === 'in_progress' && (
-                    <ActivityOrb state={taskOrbState(task.tool_id)} label={`Working on ${task.description}`} />
-                  )}
-                  {task.status === 'pending' && <Circle size={16} className="text-[var(--text-faint)]" />}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm">{task.description}</div>
-                  <div className="text-[10px] font-mono text-[var(--text-faint)] mt-1 uppercase">{task.tool_id}</div>
-                  <TaskOutput task={task} />
-                  {task.error && <div className="text-[11px] text-rose-400 mt-2">{task.error}</div>}
-                  {!!task.recovered_by?.length && <div className="text-[11px] muted mt-1">Recovered in later steps.</div>}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-        {graph?.response && <div className="max-w-[768px] mt-4"><Markdown>{graph.response}</Markdown></div>}
+  async function compact() {
+    setCompacting(true); setError('');
+    try {
+      const result = await apiPost<{ summary: string }>('/api/context/compact', { messages: contextRef.current, inference: inference.values });
+      const background = [{ role: 'user', content: result.summary }];
+      const after = await apiPost<{ used: number | null; limit: number }>('/api/agent/context', { goal, context: background, inference: inference.values });
+      if (after.used == null || usage?.used == null || after.used >= usage.used) throw new Error('Compaction did not reduce context. The original conversation is preserved.');
+      setSession(s => ({ ...s, background, contextStart: s.turns.length })); setUsage(after);
+    } catch (e) { setError(String(e)); } finally { setCompacting(false); }
+  }
+  const active = session.turns.find(t => t.id === runId);
+  return <div className="h-full flex flex-col chisel-workspace">
+    <header className="px-6 pt-5 pb-4 border-b border-[var(--border-soft)] flex items-start justify-between gap-4">
+      <div><h1 className="text-2xl mb-1">Chisel</h1><p className="text-xs faint">Talk through an idea or ask Chisel to get something done.</p></div>
+      <button className="pill text-xs" disabled={!restored || busy || loading || compacting} onClick={() => {
+        setSession({ turns: [], background: [], contextStart: 0 }); setGoal(''); setError(''); setRunId(null); runRef.current = null; setUsage(null);
+      }}>New conversation</button>
+    </header>
+    <details className="mx-6 mt-3 text-xs"><summary className="cursor-pointer muted">Model controls</summary>
+      <div className="my-3 max-w-2xl"><InferenceControls info={inference.info} values={inference.values}
+        onChange={inference.setValues} onRefresh={inference.refresh} /></div>
+    </details>
+    {settings?.agent_device_access === false && <p className="flex gap-2 mx-6 mt-2 text-xs text-amber-400"><ShieldAlert size={14} /> File tools stay in the Uncloud workspace. Device access is restricted; approvals still apply.</p>}
+    {busy && <details className="mx-6 mt-2 text-xs"><summary className="cursor-pointer muted">Live activity preview</summary>
+      <AgentLivePreview runId={runId} active={busy} />
+    </details>}
+    <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5" onScroll={event => {
+      const pane = event.currentTarget;
+      following.current = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 96;
+    }}><div className="max-w-[768px] mx-auto flex flex-col gap-6">
+      {!session.turns.length && <p className="text-sm muted py-12 text-center">What would you like to work on?</p>}
+      {session.turns.map(turn => <section key={turn.id} className="flex flex-col gap-4">
+        <div className="group flex flex-col items-end gap-1"><div className="rounded-2xl bg-[var(--bg-inset)] px-4 py-3 max-w-[85%] whitespace-pre-wrap break-words text-sm">{turn.goal}</div><CopyMessage text={turn.goal} /></div>
+        <div className="group min-w-0"><WorkResult graph={turn.graph} complete={turn.status !== 'working'} runId={turn.id} />
+          {turn.graph?.response && <CopyMessage text={turn.graph.response} />}
+          {turn.error && <><p role="alert" className="text-sm text-rose-400 mt-2">{turn.error}</p>
+            <button className="pill text-xs mt-2" disabled={busy || loading} onClick={() => {
+              setGoal(turn.goal); inputRef.current?.focus();
+            }}>Revise request</button></>}
+          {turn.status === 'stopped' && <p className="text-xs muted mt-2">Stopped · recorded actions are preserved.</p>}
+        </div>
+      </section>)}
+      <PendingInteractions />
+      <div ref={end} />
+    </div></div>
+    <div className="p-4 border-t border-[var(--border-soft)]"><div className="max-w-[768px] mx-auto">
+      {(error || storageError) && <p role="alert" className="text-xs text-rose-400 mb-3">{error || storageError}</p>}
+      {busy && <div role="status" className="flex items-center gap-2 text-xs muted mb-3"><ActivityOrb state="working" size={20} label="Working" />{loading ? 'Loading model…' : Object.values(active?.graph?.tasks ?? {}).some(t => t.status === 'in_progress') ? 'Working…' : 'Thinking…'}</div>}
+      <div className="flex flex-wrap items-center gap-2 text-xs muted mb-3">
+        <span role="status">{!restored ? 'Opening conversation…' : loading ? 'Loading model…' : loaded && (!selected || selected === loaded) ? 'Ready' : selected ? 'Selected model is not loaded' : 'Choose a model'}</span>
+        <select aria-label="Chisel model" className="input text-xs max-w-xs" value={selected || loaded || ''} disabled={busy || loading || compacting}
+          onChange={e => { const model = models.find(m => m.path === e.target.value); if (model) void loadModel(model); }}>
+          <option value="" disabled>Choose a model…</option>
+          {loaded && !models.some(m => m.path === loaded) && <option value={loaded}>{loaded.split(/[/\\]/).pop()}</option>}
+          {models.map(m => <option key={m.id} value={m.path}>{m.name}</option>)}
+        </select>
+        <AddFromDisk label="Add from disk…" className="text-xs muted" />
+        {usage?.used != null && <span className="ml-auto text-[10px]">{usage.used.toLocaleString()} / {usage.limit.toLocaleString()} context tokens</span>}
+        {compactAvailable(usage?.used ?? null, usage?.limit ?? null) && <button className="pill" disabled={busy || loading || compacting} onClick={() => void compact()}>{compacting ? 'Compacting…' : 'Compact context'}</button>}
+        {!!session.background.length && <details className="w-full text-[10px]"><summary>Included conversation context</summary><pre className="whitespace-pre-wrap max-h-40 overflow-auto">{JSON.stringify(session.background, null, 2)}</pre></details>}
       </div>
-
-      <div className="p-4 border-t border-[var(--border-soft)]">
-        <PendingInteractions />
-        {phase === 'running' && !orderedTasks.some(task => task.status === 'in_progress') &&
-          <div className="flex items-center gap-2 text-xs muted mb-3" role="status">
-            <ActivityOrb state="solving" label="Checking the next step" />
-            <span>Checking the next step…</span>
-          </div>}
-        {loaded && <div className="flex justify-end gap-3 text-[10px] faint mb-2">
-          {compactMemory && <details className="max-w-lg"><summary>Context memory</summary><pre className="whitespace-pre-wrap">{compactMemory}</pre></details>}
-          {originalHandoff && <details className="max-w-lg"><summary>Original handoff</summary><pre className="whitespace-pre-wrap">{originalHandoff}</pre></details>}
-          {contextUsage?.used != null ? <span title="Includes native template, enabled tool descriptions and handoff context">{contextUsage.used.toLocaleString()} / {contextUsage.limit.toLocaleString()} context tokens</span> : <span>Context unavailable</span>}
-          {contextRef.current.length > 0 && compactAvailable(contextUsage?.used ?? null, contextUsage?.limit ?? null) &&
-            <button disabled={busy || compacting} onClick={() => void compactHandoff()}>{compacting ? 'Compacting…' : 'Compact context'}</button>}
-        </div>}
-        <div className="chisel-model-row">
-        {/* Which model does the planning. Previously invisible here, so an
-            engine with nothing loaded looked like a broken agent. */}
-        <div className="flex items-center gap-2 mt-3 text-[11px]">
-          <Cpu size={12} className="text-[var(--text-faint)] shrink-0" />
-          {loaded ? (
-            <>
-              <span className="text-[var(--text-faint)]">Planning with</span>
-              <select aria-label="Chisel model" className="input text-xs max-w-xs" value={loaded} disabled={loading || busy} onChange={(e) => { const m = textModels.find(x => x.path === e.target.value); if (m) loadModel(m); }}>
-                {!textModels.some(m => m.path === loaded) && <option value={loaded}>{loaded.split('/').pop()}</option>}
-                {textModels.map(m => <option key={m.id} value={m.path}>{m.name}</option>)}
-              </select>
-            </>
-          ) : textModels.length ? (
-            <>
-              <span className="text-amber-400/90">No text model loaded — the agent needs one to plan.</span>
-              <select
-                className="bg-[var(--bg-inset)] text-[11px] px-2 py-1 rounded-lg border border-[var(--border-soft)]"
-                disabled={loading}
-                defaultValue=""
-                onChange={(e) => {
-                  const m = textModels.find((x) => x.path === e.target.value);
-                  if (m) loadModel(m);
-                }}
-              >
-                <option value="">{loading ? 'Loading…' : 'Load one…'}</option>
-                {textModels.map((m) => (
-                  <option key={m.id} value={m.path}>{m.name} · {m.size_gb} GB</option>
-                ))}
-              </select>
-              <AddFromDisk label="Add from disk…" className="flex items-center gap-1 text-[var(--text-faint)] hover:text-[var(--text-dim)]" />
-            </>
-          ) : (
-            <>
-              <span className="text-amber-400/90">
-                No text models installed — download one from the Models tab, or
-              </span>
-              <AddFromDisk label="add one you already have" className="flex items-center gap-1 underline underline-offset-2 text-[var(--text-dim)] hover:text-white" />
-            </>
-          )}
-        </div>
-        </div>
-        {/* What came across from Chat. Silent context is untrustworthy
-            context: the plan will read differently because of it, so the fact
-            that it is there has to be visible, and droppable. */}
-        {handedOver > 0 && (
-          <div className="max-w-[768px] mx-auto mb-2 flex items-center gap-2 text-[11px] text-[var(--text-faint)]">
-            <MessagesSquare size={12} />
-            <span>
-              Carrying {handedOver} {handedOver === 1 ? 'message' : 'messages'} from Chat as background
-            </span>
-            <button
-              className="underline underline-offset-2 hover:text-[var(--text-dim)]"
-              onClick={() => { contextRef.current = []; setHandedOver(0); }}
-            >
-              drop
-            </button>
-          </div>
-        )}
-        {(talk.active || talk.error) && (
-          <div className="max-w-[768px] mx-auto mb-2 flex items-center gap-2 text-[11px] text-[var(--text-faint)] flex-wrap">
-            <span>Answers in</span>
-            <ReplyVoice value={voice} onChange={setVoice}
-                        className="bg-[var(--bg-inset)] text-[11px] px-2 py-1 rounded-lg outline-none" />
-            {talk.error && <span className="text-rose-400">{talk.error}</span>}
-          </div>
-        )}
-        <div className="max-w-[768px] mx-auto flex items-end gap-2 card px-3 py-2 focus-within:border-[#3a3a42]">
-          <AutoGrowTextarea
-            value={goal}
-            onChange={(e) => setGoal(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                run();
-              }
-            }}
-            placeholder="e.g. Summarize every .txt file in the workspace into notes.md"
-            rows={1}
-            className="flex-1 bg-transparent outline-none resize-none text-sm py-1.5 placeholder:text-[var(--text-faint)] max-h-40"
-          />
-          <Dictate
-            title="Dictate the goal"
-            onText={(t) => setGoal((v) => (v ? v.trimEnd() + ' ' + t : t))}
-            className="mb-0.5"
-          />
-          {talk.ready && (
-            <button
-              onClick={talk.toggle}
-              title={talk.active ? 'Stop talking' : 'Talk: say a goal, hear how it went, and carry on'}
-              aria-label={talk.active ? 'Stop talking' : 'Talk'}
-              className={`${talk.active ? 'pill pill-on' : 'pill'} mb-0.5 shrink-0`}
-              style={talk.active ? { color: 'var(--accent)' } : undefined}
-            >
-              <AudioLines size={14} />
-              <span>{talk.active ? describeTalk(talk.state) : 'Talk'}</span>
-            </button>
-          )}
-          {/* One button, as in Chat: send while idle, stop while working. A
-              separate stop button is dead weight for most of its life and is
-              never where the hand already is. */}
-          <button
-            // Wrapped: passing `run` directly hands React's click event in as
-            // the goal override, and the goal becomes a SyntheticEvent.
-            onClick={() => (busy ? stop() : run())}
-            disabled={!busy && !goal.trim()}
-            title={busy ? 'Stop' : 'Start'}
-            aria-label={busy ? 'Stop' : 'Start'}
-            className="w-8 h-8 max-md:w-11 max-md:h-11 rounded-full btn-accent flex items-center justify-center disabled:opacity-30 transition shrink-0"
-          >
-            {busy ? <Square size={11} fill="currentColor" /> : <Send size={14} />}
-          </button>
-        </div>
+      <div className="flex items-end gap-2 card px-3 py-2">
+        <AutoGrowTextarea inputRef={inputRef} value={goal} onChange={e => setGoal(e.target.value)} onKeyDown={e => {
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void run(); }
+        }} placeholder="Ask anything, or describe the work…" rows={1} className="flex-1 bg-transparent outline-none resize-none text-sm py-1.5 max-h-40" />
+        <Dictate title="Dictate a message" onText={text => setGoal(v => v ? `${v.trimEnd()} ${text}` : text)} />
+        {talk.ready && <><ReplyVoice value={voice} onChange={setVoice} className="max-w-24 text-xs bg-transparent" />
+          <button className="pill" onClick={talk.toggle} disabled={loading} aria-label={talk.active ? 'Stop talking' : 'Talk'}><AudioLines size={14} />{talk.active ? describeTalk(talk.state) : 'Talk'}</button></>}
+        <button className="w-8 h-8 max-md:w-11 max-md:h-11 rounded-full btn-accent flex items-center justify-center disabled:opacity-30 shrink-0"
+          aria-label={busy ? 'Stop' : 'Send'} title={busy ? 'Stop' : 'Send'} onClick={() => { if (busy) void stop(); else void run(); }}
+          disabled={!restored || loading || compacting || (!busy && (!goal.trim() || (!loaded && !selected)))}>
+          {busy ? <Square size={11} fill="currentColor" /> : <Send size={14} />}
+        </button>
       </div>
-    </div>
-  );
+    </div></div>
+  </div>;
 }

@@ -53,6 +53,12 @@ class PlanningContextBody(BaseModel):
     inference: dict = Field(default_factory=dict)
 
 
+class WorkConversationBody(BaseModel):
+    turns: list[dict] = Field(default_factory=list, max_length=10000)
+    background: list[dict] = Field(default_factory=list, max_length=10000)
+    contextStart: int = Field(default=0, ge=0, le=10000)
+
+
 def install(app, events, manager, require_token, require_desktop, principal_of, text_busy=None):
     def configuration(owner: str) -> dict:
         with events.lock:
@@ -61,6 +67,25 @@ def install(app, events, manager, require_token, require_desktop, principal_of, 
                     owner, {"version": 1, "presets": {}, "defaults": {}}
                 )
             )
+
+    @app.get("/api/agent/conversation", dependencies=[Depends(require_token)])
+    def work_conversation(request: Request):
+        with events.lock:
+            if events.error:
+                raise HTTPException(status_code=503, detail=events.error)
+            return copy.deepcopy(events.data.get('work_conversations', {}).get(
+                principal_of(request), {'turns': [], 'background': [], 'contextStart': 0}))
+
+    @app.post("/api/agent/conversation", dependencies=[Depends(require_token)])
+    def save_work_conversation(body: WorkConversationBody, request: Request):
+        with events.lock:
+            if events.error:
+                raise HTTPException(status_code=503, detail=events.error)
+            owner = principal_of(request)
+            records = events.data.setdefault('work_conversations', {})
+            records[owner] = body.model_dump()
+            events._save()
+        return {'saved': True}
 
     @app.post("/api/agent/context", dependencies=[Depends(require_token)])
     async def planning_context(body: PlanningContextBody):
@@ -72,7 +97,8 @@ def install(app, events, manager, require_token, require_desktop, principal_of, 
             raise HTTPException(status_code=409, detail="Load the selected model first.")
         try:
             values = validate(body.inference)
-            _, messages, tools = planning_input(active, body.goal, body.context, values)
+            _, messages, tools = planning_input(active, body.goal, body.context, values,
+                                                allow_response=True)
             used = await count(active, messages, values,
                                **({'native_tools': tools} if tools is not None else {}))
             return {"used": used, "limit": active.context_limit}

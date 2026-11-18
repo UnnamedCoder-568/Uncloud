@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json as codec
+from collections.abc import Awaitable, Callable
 
 import httpx
 
@@ -17,7 +18,8 @@ def repeated_reasoning(text: str) -> bool:
 
 
 async def completion(client: httpx.AsyncClient, url: str, *, json: dict,
-                     timeout: float) -> httpx.Response:
+                     timeout: float,
+                     on_text: Callable[[str], Awaitable[None]] | None = None) -> httpx.Response:
     content, reasoning, checked = '', '', 0
     calls = {}
     finish = None
@@ -43,7 +45,10 @@ async def completion(client: httpx.AsyncClient, url: str, *, json: dict,
                         if choice.get('index', 0) != 0:
                             continue
                         delta = choice.get('delta', {})
-                        content += delta.get('content') or ''
+                        text = delta.get('content') or ''
+                        content += text
+                        if text and on_text:
+                            await on_text(text)
                         for part in delta.get('tool_calls') or []:
                             index = part.get('index', 0)
                             if not isinstance(index, int) or isinstance(index, bool) or index < 0:
