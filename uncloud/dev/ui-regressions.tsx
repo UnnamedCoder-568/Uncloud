@@ -17,6 +17,9 @@ if (params.has('phone')) {
   document.documentElement.dataset.surface = 'web';
   const jobs = Array.from({ length: 6 }, (_, i) => ({ id: `fixture-${i}`, done: true, status: 'done',
     label: `Image ${i + 1}`, output_path: `/test/image-${i + 1}.png`, seed: 42 + i }));
+  if (params.has('running')) {
+    jobs.slice(1).forEach((job, i) => Object.assign(job, { done: false, status: i === 0 ? 'running' : 'pending' }));
+  }
   localStorage.setItem('uncloud.image.jobs', JSON.stringify(jobs.map(j => j.id)));
   const model = { id: 'test-model', path: '/test/model', name: 'Fixture model', engine: view === 'chat' ? 'mlx' : 'mflux',
     category: view === 'chat' ? 'text' : 'image', ready: true, capabilities: ['text2img'], defaults: { steps: 8 } };
@@ -32,6 +35,11 @@ if (params.has('phone')) {
     let body: unknown = [];
     if (p === '/api/library') body = [model];
     if (p.startsWith('/api/image/jobs/')) body = jobs.find(j => p.endsWith(j.id));
+    if (p === '/api/image/stop') {
+      const job = jobs.find(j => j.id === url.searchParams.get('job_id') && !j.done);
+      if (job) Object.assign(job, { done: true, status: 'cancelled' });
+      body = { stopped: job ? [job.id] : [] };
+    }
     if (p === '/api/engine/status') body = { running: true, model_path: model.path, engine: model.engine, context_limit: 8192 };
     if (p === '/api/permissions') body = { policy: { network: 'ask_category' } };
     if (p === '/api/inference') body = { saved: { version: 1, defaults: {}, presets: {} }, active: { model_path: model.path,

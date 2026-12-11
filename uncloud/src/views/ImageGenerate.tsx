@@ -4,9 +4,10 @@ import { useDismiss } from '../lib/useDismiss';
 import ActivityOrb from '../components/ActivityOrb';
 import ImageNavigation from '../components/ImageNavigation';
 import ImagePreview from '../components/ImagePreview';
+import { usePaneVisible } from '../components/Panes';
 import AutoImageEnhancement, { useAutoImageEnhancement } from '../components/AutoImageEnhancement';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronDown, Shuffle, SlidersHorizontal, Sparkles, UserRound, UserRoundPlus } from 'lucide-react';
+import { ChevronDown, Shuffle, SlidersHorizontal, Sparkles, Square, UserRound, UserRoundPlus } from 'lucide-react';
 import { getLibrary, generateImage, editImage, getImageJob, fetchImageBlobUrl,
          listCharacters, saveCharacter, stopImage, saveImageDefaults } from '../lib/sidecar';
 import Dictate from '../components/Dictate';
@@ -44,6 +45,7 @@ const ENGINE_LABEL: Record<string, string> = { 'gguf-diffusion': 'assembled' };
 const REMEMBERED = 'uncloud.image.jobs';
 
 export default function ImageGenerate({ onEdit }: { onEdit?: () => void }) {
+  const visible = usePaneVisible();
   const [autoEnhance] = useAutoImageEnhancement();
   const [hasEditors, setHasEditors] = useState(false);
   const [models, setModels] = useState<LocalModel[]>([]);
@@ -85,6 +87,7 @@ export default function ImageGenerate({ onEdit }: { onEdit?: () => void }) {
   //  interrupted halfway, so on a slow model there are a few seconds where
   //  nothing has changed yet and the button must not look ignored.
   const [stopping, setStopping] = useState(false);
+  const resultRef = useRef<HTMLDivElement>(null);
   const job = batch.find((j) => j.id === focus) ?? (batch.length === 1 ? batch[0] : null);
   const imageUrl = job ? urls[job.id] ?? null : null;
   const imageIndex = batch.findIndex(j => j.id === job?.id);
@@ -96,6 +99,22 @@ export default function ImageGenerate({ onEdit }: { onEdit?: () => void }) {
     next: nextImage ? () => setFocus(nextImage.id) : undefined,
     all: () => setFocus(null),
   } : undefined;
+
+  const inlineBatchOpen = visible && batch.length > 1 && !!imageUrl;
+  useEffect(() => {
+    if (!inlineBatchOpen) return;
+    const dismiss = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element) || target.closest('.image-viewer-backdrop')) return;
+      // Keep the preview and its controls usable. Background clicks return
+      // to the batch grid, including the space around a fitted image.
+      const control = target.closest('button, a, input, select, textarea');
+      if (control && resultRef.current?.contains(control)) return;
+      setFocus(null);
+    };
+    document.addEventListener('click', dismiss, true);
+    return () => document.removeEventListener('click', dismiss, true);
+  }, [inlineBatchOpen]);
 
   //: The subject to keep consistent across generations. Creating a character
   //  was already possible; using one was not, which made the feature a filing
@@ -276,6 +295,17 @@ export default function ImageGenerate({ onEdit }: { onEdit?: () => void }) {
   //: The one rendering now, for the progress line.
   const current = batch.find((j) => j.status === 'running') ?? batch.find((j) => !j.done) ?? null;
 
+  async function stopBatch() {
+    setStopping(true);
+    setStartError('');
+    const pending = batch.filter(j => !j.done);
+    const results = await Promise.allSettled(pending.map(j => stopImage(j.id)));
+    if (results.some(result => result.status === 'rejected')) {
+      setStartError('Could not stop every image. Use Stop to retry.');
+      setStopping(false);
+    }
+  }
+
   /** Promote the picture on screen into a reusable subject.
    *
    *  This is the other half of the loop: generate someone you like, keep them,
@@ -396,6 +426,8 @@ export default function ImageGenerate({ onEdit }: { onEdit?: () => void }) {
                           className="relative aspect-square rounded-xl border border-[var(--border)] bg-[var(--bg-inset)] overflow-hidden flex items-center justify-center">
                     {urls[j.id] ? (
                       <img src={urls[j.id]} alt={j.label ?? prompt} className="w-full h-full object-cover" />
+                    ) : j.status === 'cancelled' ? (
+                      <span className="text-xs text-[var(--text-faint)]">Stopped</span>
                     ) : j.status === 'error' ? (
                       <span className="text-[11px] text-rose-400 px-3 text-center">{j.error}</span>
                     ) : (
@@ -419,7 +451,7 @@ export default function ImageGenerate({ onEdit }: { onEdit?: () => void }) {
               </p>
             </div>
           ) : imageUrl ? (
-            <div className="image-generation-result">
+            <div className="image-generation-result" ref={resultRef}>
               {navigation && <ImageNavigation {...navigation} />}
               <ImagePreview
                 src={imageUrl}
@@ -486,18 +518,6 @@ export default function ImageGenerate({ onEdit }: { onEdit?: () => void }) {
                       + 'Same prompt on a new seed skips straight to rendering.'}
                 </span>
               )}
-              {/* A render is minutes of the whole machine. Without this the
-                  only way out of one started by mistake was to quit.
-                  It ends at the next step, which on a slow model is a few
-                  seconds away — so the button says so rather than appearing
-                  to have done nothing. */}
-              <button
-                onClick={() => { setStopping(true); void stopImage(); }}
-                disabled={stopping}
-                className="text-xs px-3 py-1 rounded-full border border-[var(--border-soft)] text-[var(--text-dim)] hover:text-white hover:border-[var(--text-faint)] transition disabled:opacity-60"
-              >
-                {stopping ? 'Stopping…' : 'Stop'}
-              </button>
             </div>
           ) : job?.status === 'cancelled' ? (
             <div className="text-sm text-[var(--text-faint)]">Stopped.</div>
@@ -527,13 +547,16 @@ export default function ImageGenerate({ onEdit }: { onEdit?: () => void }) {
                 onText={(t) => setPrompt((v) => (v ? v.trimEnd() + ' ' + t : t))}
                 className="mb-0.5"
               />
-              <button
+              {current ? <button type="button" onClick={() => void stopBatch()} disabled={stopping}
+                className="pill shrink-0" title="Stop remaining images">
+                <Square size={13} /> {stopping ? 'Stopping…' : 'Stop'}
+              </button> : <button
                 onClick={generate}
                 disabled={!model || !prompt.trim() || !!running}
                 className="w-8 h-8 max-md:w-11 max-md:h-11 rounded-full btn-accent flex items-center justify-center disabled:opacity-30 transition shrink-0"
               >
                 {running ? <ActivityOrb state="working" size={20} label="Working…" /> : <Sparkles size={14} />}
-              </button>
+              </button>}
             </div>
             {/* Who this is of. Sits with the prompt because it is part of
                 describing the picture, not a generation setting. */}
