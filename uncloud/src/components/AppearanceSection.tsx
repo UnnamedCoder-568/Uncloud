@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { applyAppearance, currentColour, MONOCHROME, PARTS, readAppearance } from '../lib/appearance';
 import type { Appearance, PartId, ThemeChoice } from '../lib/appearance';
+import type { Material } from '../design/material';
 
 const PRESETS = ['#F2F2F2', '#60A5FA', '#A78BFA', '#34D399', '#F59E0B', '#FB7185'];
 
@@ -44,6 +45,17 @@ export default function AppearanceSection() {
                  onChange={(event) => update({ ...appearance, accent: event.target.value })} />
         </label>
       </div>
+      <label className="field mt-4">
+        <span className="label">Surface style</span>
+        <select className="input" value={appearance.material}
+                onChange={(event) => update({ ...appearance, material: event.target.value as Material })}>
+          <option value="glass">Liquid glass</option>
+          <option value="solid">Solid</option>
+        </select>
+        <span className="text-xs text-[var(--text-dim)] leading-relaxed">
+          Frosted surfaces, soft reflections and subtle transparency. Follows your device’s reduced-transparency setting.
+        </span>
+      </label>
       <div className="flex items-center gap-2 mt-3 flex-wrap">
         {PRESETS.map((accent) => (
           <button key={accent} aria-label={`Use ${accent}`} title={accent}

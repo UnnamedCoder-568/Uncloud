@@ -50,7 +50,7 @@ export default function NotificationCenter({ navigate }: { navigate: (view: View
       aria-expanded={open} onClick={() => { setOpen(!open); void refresh().catch(() => {}); }}>
       <Bell size={16} />{(unread > 0 || pending.length > 0) && <span className="absolute top-0 right-0 w-2 h-2 rounded-full bg-[var(--accent)]" />}
     </button>
-    {open && <div className="card absolute right-0 top-full mt-2 z-[90] w-[min(440px,90vw)] max-h-[80vh] overflow-y-auto p-4 flex flex-col gap-3 shadow-2xl" role="dialog" aria-label="Notifications">
+    {open && <div className="glass-popover card absolute right-0 top-full mt-2 z-[90] w-[min(440px,90vw)] max-h-[80vh] overflow-y-auto p-4 flex flex-col gap-3 shadow-2xl" role="dialog" aria-label="Notifications">
       <div className="flex items-center justify-between"><h2 className="text-sm">Notifications</h2><button className="pill pill-icon" aria-label="Close notifications" onClick={() => setOpen(false)}><X size={14} /></button></div>
       {pending.map(request => <InteractionCard key={request.id} request={request} />)}
       {report?.runs.filter(r => r.status === 'interrupted' || r.status === 'failed').map(run => <details className="text-xs card p-3" key={run.id}>

@@ -12,6 +12,8 @@
  *  its own answer.
  */
 
+import { applyMaterial, materialChoice, type Material } from '../design/material';
+
 export type ThemeChoice = 'dark' | 'light' | 'system';
 
 /** The parts of the surface a person can repaint, in the order they are shown.
@@ -32,6 +34,7 @@ export type PartId = (typeof PARTS)[number]['id'];
 
 export interface Appearance {
   theme: ThemeChoice;
+  material: Material;
   accent: string;
   /** Only what the person actually changed. An empty object is the default
    *  palette, which is what makes "reset" a delete rather than a guess at
@@ -39,7 +42,7 @@ export interface Appearance {
   colours: Partial<Record<PartId, string>>;
 }
 
-export const MONOCHROME: Appearance = { theme: 'dark', accent: '#F2F2F2', colours: {} };
+export const MONOCHROME: Appearance = { theme: 'dark', material: 'glass', accent: '#F2F2F2', colours: {} };
 const KEY = 'uncloud.appearance.v1';
 
 function validHex(value: unknown): value is string {
@@ -58,6 +61,7 @@ export function readAppearance(): Appearance {
     }
     return {
       theme,
+      material: materialChoice(stored.material),
       accent: validHex(stored.accent) ? stored.accent : MONOCHROME.accent,
       colours,
     };
@@ -108,6 +112,7 @@ export function applyAppearance(value: Appearance, persist = true): void {
     ? !window.matchMedia('(prefers-color-scheme: light)').matches
     : value.theme === 'dark';
   root.dataset.theme = dark ? 'dark' : 'light';
+  applyMaterial(value.material);
   root.style.setProperty('--accent', value.accent);
   root.style.setProperty('--accent-hover', `color-mix(in srgb, ${value.accent} 82%, ${dark ? 'white' : 'black'})`);
   root.style.setProperty('--accent-2', `color-mix(in srgb, ${value.accent} 58%, ${dark ? '#777' : '#aaa'})`);

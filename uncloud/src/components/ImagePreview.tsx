@@ -2,25 +2,32 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, Minus, Plus, Scan, X } from 'lucide-react';
 import { usePaneVisible } from './Panes';
+import ImageNavigation, { type ImageNavigationProps } from './ImageNavigation';
 import ImageEnhancer from './ImageEnhancer';
 import EnhancedImageComparison from './EnhancedImageComparison';
 import type { ImageJob } from '../lib/sidecar';
 
 /** Uses the already authenticated blob URL; opening a preview never navigates
  * away from the app or creates a public URL for a private generated image. */
-export function ImageViewer({ src, alt, name, sourcePath, job, onClose }: {
-  src: string; alt: string; name?: string; sourcePath?: string; job?: ImageJob; onClose: () => void;
+export function ImageViewer({ src, alt, name, sourcePath, job, navigation, onClose }: {
+  src: string; alt: string; name?: string; sourcePath?: string; job?: ImageJob; navigation?: ImageNavigationProps; onClose: () => void;
 }) {
   const [zoom, setZoom] = useState(1);
   const [enhanced, setEnhanced] = useState<{ src: string; name: string } | null>(null);
   const [dimensions, setDimensions] = useState('');
   const display = enhanced ?? { src, name };
   const panel = useRef<HTMLDivElement>(null);
+  const navigationRef = useRef(navigation);
+  useEffect(() => { navigationRef.current = navigation; }, [navigation]);
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     panel.current?.querySelector<HTMLButtonElement>('[aria-label="Close image"]')?.focus();
     const keys = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { event.preventDefault(); onClose(); }
+      if (!(event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]'))) {
+        if (event.key === 'ArrowLeft' && navigationRef.current?.previous) { event.preventDefault(); navigationRef.current.previous(); }
+        if (event.key === 'ArrowRight' && navigationRef.current?.next) { event.preventDefault(); navigationRef.current.next(); }
+      }
       if (event.key !== 'Tab') return;
       const buttons = Array.from(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href]') ?? []);
       const first = buttons[0], last = buttons.at(-1);
@@ -42,6 +49,7 @@ export function ImageViewer({ src, alt, name, sourcePath, job, onClose }: {
           {display.name && <a className="tb-btn" href={display.src} download={display.name} aria-label="Download image"><Download size={18} /></a>}
           <button className="tb-btn" aria-label="Close image" onClick={onClose}><X size={20} /></button>
         </div>
+        {navigation && <ImageNavigation {...navigation} all={() => { onClose(); navigation.all(); }} />}
         <div className="image-viewer-canvas">
           <div className="image-viewer-content" style={{ width: `${zoom * 100}%`, height: zoom === 1 ? '100%' : 'auto' }}>
             <img src={display.src} alt={alt} onLoad={event => setDimensions(`${event.currentTarget.naturalWidth} × ${event.currentTarget.naturalHeight}`)} style={{ maxHeight: zoom === 1 ? '100%' : undefined, width: zoom === 1 ? 'auto' : '100%' }} />
@@ -54,8 +62,8 @@ export function ImageViewer({ src, alt, name, sourcePath, job, onClose }: {
     </div>, document.body);
 }
 
-function PreviewButton({ src, alt, className, name, sourcePath, job, buttonClassName = '' }: {
-  src: string; alt: string; className?: string; name?: string; sourcePath?: string; job?: ImageJob; buttonClassName?: string;
+function PreviewButton({ src, alt, className, name, sourcePath, job, navigation, buttonClassName = '' }: {
+  src: string; alt: string; className?: string; name?: string; sourcePath?: string; job?: ImageJob; navigation?: ImageNavigationProps; buttonClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
@@ -63,7 +71,7 @@ function PreviewButton({ src, alt, className, name, sourcePath, job, buttonClass
     <button type="button" className={`image-preview-button ${buttonClassName}`} aria-label={`Enlarge ${alt || 'image'}`} onClick={() => setOpen(true)}>
       <img src={src} alt={alt} className={className} />
     </button>
-    {open && <ImageViewer key={sourcePath ?? src} src={src} alt={alt} name={name} sourcePath={sourcePath} job={job} onClose={close} />}
+    {open && <ImageViewer key={sourcePath ?? src} src={src} alt={alt} name={name} sourcePath={sourcePath} job={job} navigation={navigation} onClose={close} />}
   </>;
 }
 

@@ -175,7 +175,7 @@ export default function Wordmark({
       //  and read as noise; across the word it reads as one mark, and matches
       //  the cog sitting in the middle of it. The cog is an SVG with its own
       //  fill, so text-fill-color leaves it alone.
-      className={`inline-flex items-baseline select-none grad-text ${className}`}
+      className={`uncloud-wordmark inline-flex items-baseline select-none grad-text ${className}`}
       style={{ fontSize: size, lineHeight: 1 }}
       role="img"
       aria-label="Uncloud"

@@ -2,10 +2,11 @@ import { open } from '@tauri-apps/plugin-dialog';
 import AutoGrowTextarea from "../components/AutoGrowTextarea";
 import { useDismiss } from '../lib/useDismiss';
 import ActivityOrb from '../components/ActivityOrb';
+import ImageNavigation from '../components/ImageNavigation';
 import ImagePreview from '../components/ImagePreview';
 import AutoImageEnhancement, { useAutoImageEnhancement } from '../components/AutoImageEnhancement';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronDown, LayoutGrid, Shuffle, SlidersHorizontal, Sparkles, UserRound, UserRoundPlus } from 'lucide-react';
+import { ChevronDown, Shuffle, SlidersHorizontal, Sparkles, UserRound, UserRoundPlus } from 'lucide-react';
 import { getLibrary, generateImage, editImage, getImageJob, fetchImageBlobUrl,
          listCharacters, saveCharacter, stopImage, saveImageDefaults } from '../lib/sidecar';
 import Dictate from '../components/Dictate';
@@ -86,6 +87,15 @@ export default function ImageGenerate({ onEdit }: { onEdit?: () => void }) {
   const [stopping, setStopping] = useState(false);
   const job = batch.find((j) => j.id === focus) ?? (batch.length === 1 ? batch[0] : null);
   const imageUrl = job ? urls[job.id] ?? null : null;
+  const imageIndex = batch.findIndex(j => j.id === job?.id);
+  const previousImage = batch.slice(0, imageIndex).findLast(j => urls[j.id]);
+  const nextImage = batch.slice(imageIndex + 1).find(j => urls[j.id]);
+  const navigation = batch.length > 1 ? {
+    index: imageIndex, total: batch.length,
+    previous: previousImage ? () => setFocus(previousImage.id) : undefined,
+    next: nextImage ? () => setFocus(nextImage.id) : undefined,
+    all: () => setFocus(null),
+  } : undefined;
 
   //: The subject to keep consistent across generations. Creating a character
   //  was already possible; using one was not, which made the feature a filing
@@ -376,7 +386,7 @@ export default function ImageGenerate({ onEdit }: { onEdit?: () => void }) {
         {starting && <p role="status" className="px-5 py-2 text-xs text-[var(--text-dim)]">Preparing image…</p>}
         {startError && <p role="alert" className="px-5 py-2 text-xs text-rose-400">{startError}</p>}
 
-        <div className="flex-1 flex items-center justify-center p-6 overflow-hidden">
+        <div className="image-generation-canvas flex-1 min-h-0 flex items-center justify-center p-6 overflow-hidden">
           {batch.length > 1 && !focus ? (
             <div className="w-full h-full overflow-y-auto">
               <div className={`grid gap-3 ${batch.length <= 4 ? 'grid-cols-2' : 'grid-cols-4 max-lg:grid-cols-3'} max-md:grid-cols-2`}>
@@ -409,22 +419,19 @@ export default function ImageGenerate({ onEdit }: { onEdit?: () => void }) {
               </p>
             </div>
           ) : imageUrl ? (
-            <div className="flex flex-col items-center gap-2 max-h-full min-h-0">
-              {batch.length > 1 && (
-                <button onClick={() => setFocus(null)}
-                        className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg text-[var(--text-dim)] hover:text-white hover:bg-[var(--bg-raised)] transition">
-                  <LayoutGrid size={13} /> All {batch.length} images{job?.seed != null ? ` · this one is seed ${job.seed}` : ''}
-                </button>
-              )}
+            <div className="image-generation-result">
+              {navigation && <ImageNavigation {...navigation} />}
               <ImagePreview
                 src={imageUrl}
+                navigation={navigation}
+                buttonClassName="image-generation-preview"
                 alt={prompt}
                 name={job?.output_path?.split(/[\\/]/).pop()}
                 sourcePath={job?.output_path ?? undefined}
                 job={job ?? undefined}
-                className="min-h-0 max-h-full max-w-full object-contain rounded-xl border border-[var(--border)]"
+                className="rounded-xl border border-[var(--border)]"
               />
-              <div className="flex items-center gap-2">
+              <div className="image-generation-actions">
                 <button
                   onClick={() => keepAsCharacter(null)}
                   disabled={savingCharacter || !job?.output_path}

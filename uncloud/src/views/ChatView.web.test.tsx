@@ -75,17 +75,19 @@ describe('Web handoff through the Chat interface', () => {
       context_profile: { native_limit: 131072, effective_limit: 32768,
         source: 'runtime', limited_by_memory: false } });
     await mount();
-    expect(container.querySelector<HTMLInputElement>('#context-length')!.value).toBe('16384');
+    await act(() => container.querySelector<HTMLButtonElement>('[aria-label="Chat settings"]')!.click());
+    const settings = document.querySelector<HTMLElement>('.composer-settings-popover')!;
+    expect(settings.querySelector<HTMLInputElement>('#context-length')!.value).toBe('16384');
     await act(() => {
-      const input = container.querySelector<HTMLInputElement>('#context-length')!;
+      const input = settings.querySelector<HTMLInputElement>('#context-length')!;
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await act(async () => [...container.querySelectorAll('button')]
+    await act(async () => [...settings.querySelectorAll('button')]
       .find(button => button.textContent === 'Apply context window')!.click());
     expect(startEngine).toHaveBeenCalledExactlyOnceWith('/test/model', 'gguf', null,
       value ? 32768 : undefined, true);
-    expect(container.textContent).toContain('32,768 tokens');
+    expect(settings.textContent).toContain('32,768 tokens');
     const saved = JSON.parse(localStorage.getItem('uncloud.chat.contextWindows')!);
     expect(saved['/test/model']).toBe(value ? 32768 : undefined);
   });

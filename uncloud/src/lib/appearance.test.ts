@@ -60,8 +60,21 @@ describe('appearance', () => {
   });
 
   it('survives a reload', () => {
-    applyAppearance({ theme: 'light', accent: '#60A5FA', colours: { text: '#111111' } });
-    expect(readAppearance()).toEqual({ theme: 'light', accent: '#60A5FA', colours: { text: '#111111' } });
+    applyAppearance({ theme: 'light', material: 'solid', accent: '#60A5FA', colours: { text: '#111111' } });
+    expect(readAppearance()).toEqual({ theme: 'light', material: 'solid', accent: '#60A5FA', colours: { text: '#111111' } });
+  });
+
+  it('adds glass to an existing palette without losing custom colours', () => {
+    localStorage.setItem('uncloud.appearance.v1', JSON.stringify({ theme: 'light', accent: '#60A5FA', colours: { bg: '#123456' } }));
+    expect(readAppearance()).toEqual({ theme: 'light', material: 'glass', accent: '#60A5FA', colours: { bg: '#123456' } });
+  });
+
+  it('switches the material without replacing the chosen theme or palette', () => {
+    applyAppearance({ ...MONOCHROME, material: 'solid', colours: { surface: '#203040' } });
+    expect(document.documentElement.dataset.material).toBe('solid');
+    expect(properties.get('--surface')).toBe('#203040');
+    applyAppearance(MONOCHROME);
+    expect(document.documentElement.dataset.material).toBe('glass');
   });
 
   it('ignores stored nonsense rather than painting with it', () => {

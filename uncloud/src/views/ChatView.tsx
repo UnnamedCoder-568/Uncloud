@@ -1,3 +1,4 @@
+import ComposerSettings from '../components/ComposerSettings';
 import InferenceControls from '../components/InferenceControls';
 import { useInference } from '../lib/inference';
 import AutoGrowTextarea from "../components/AutoGrowTextarea";
@@ -6,7 +7,7 @@ import ActivityOrb from '../components/ActivityOrb';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ArrowUp, Square, Mic, Volume2, VolumeX, Hammer, PanelRight, Plus, X, Globe,
   Image as ImageIcon, ImageOff, GlobeLock, AudioLines, MessagesSquare,
-  Settings2, Paperclip, FileText, Copy, Check, NotebookPen } from 'lucide-react';
+  Paperclip, FileText, Copy, Check, NotebookPen } from 'lucide-react';
 import { TitleBarPortal } from '../components/TitleBar';
 import { Mark } from '../components/Wordmark';
 import Markdown from '../components/Markdown';
@@ -1151,16 +1152,9 @@ export default function ChatView({ persona }: { persona?: PersonaSnapshot } = {}
             </button>
           )}
 
-          <details className="relative" onToggle={(e) => {
-            const menu = e.currentTarget.querySelector<HTMLElement>('.composer-menu');
-            if (menu) menu.style.maxHeight = `${Math.max(120, Math.min(520, e.currentTarget.getBoundingClientRect().top - 20))}px`;
-            if (e.currentTarget.open) getPermissions().then((p) => setNetworkDenied(p.policy.network === 'deny')).catch(() => undefined);
+          <ComposerSettings onOpen={() => {
+            getPermissions().then((p) => setNetworkDenied(p.policy.network === 'deny')).catch(() => undefined);
           }}>
-            <summary className="pill pill-icon list-none cursor-pointer" aria-label="Chat settings" title="Chat settings">
-              <Settings2 size={15} />
-            </summary>
-            <div className="absolute bottom-full mb-2 left-0 z-40 card p-3 flex flex-col gap-2 composer-menu"
-                 onKeyDown={(e) => { if (e.key === 'Escape') { e.currentTarget.closest('details')?.removeAttribute('open'); } }}>
               <span className="text-xs text-[var(--text-dim)]">Chat settings</span>
               {rawMode && <span className="text-xs">Direct-model diagnostic mode</span>}
               {activeModel && ['gguf', 'mlx', 'mlx-vlm'].includes(activeModel.engine) && <div className="text-xs flex flex-col gap-1">
@@ -1286,8 +1280,7 @@ export default function ChatView({ persona }: { persona?: PersonaSnapshot } = {}
                 Voice → Text to voice appear here too.
               </p>
               </div>
-            </div>
-          </details>
+          </ComposerSettings>
 
           {/* Hands-free. The state is written out rather than left to a colour,
               because "is it listening to me right now" is the one question a
@@ -1423,7 +1416,7 @@ export default function ChatView({ persona }: { persona?: PersonaSnapshot } = {}
   );
 
   return (
-    <div className="h-full flex flex-col relative">
+    <div className="h-full flex flex-col relative" data-chat-workspace>
       {/* Conversation navigation stays in the window chrome. */}
       <TitleBarPortal>
         <div className="min-w-0 px-2">

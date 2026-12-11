@@ -395,7 +395,7 @@ export default function ChiselView() {
         {compactAvailable(usage?.used ?? null, usage?.limit ?? null) && <button className="pill" disabled={busy || loading || compacting} onClick={() => void compact()}>{compacting ? 'Compacting…' : 'Compact context'}</button>}
         {!!session.background.length && <details className="w-full text-[10px]"><summary>Included conversation context</summary><pre className="whitespace-pre-wrap max-h-40 overflow-auto">{JSON.stringify(session.background, null, 2)}</pre></details>}
       </div>
-      <div className="flex items-end gap-2 card px-3 py-2">
+      <div className="chisel-composer flex items-end gap-2 card px-3 py-2">
         <AutoGrowTextarea inputRef={inputRef} value={goal} onChange={e => setGoal(e.target.value)} onKeyDown={e => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void run(); }
         }} placeholder="Ask anything, or describe the work…" rows={1} className="flex-1 bg-transparent outline-none resize-none text-sm py-1.5 max-h-40" />

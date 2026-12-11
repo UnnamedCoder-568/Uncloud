@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./design/chassis.css";
+@import "./design/glass.css";
 
 /* Devices with no hover at all. Tailwind 4 already confines `hover:` to
    pointers that can hover, which is right for styling and wrong for anything
@@ -443,7 +444,7 @@ body {
 .composer-attachments { grid-column: 1 / -1; grid-row: 1; max-height: 24vh; overflow-y: auto; padding-top: 4px; }
 .composer-menu { width: 280px; max-width: calc(100vw - 32px); max-height: min(520px, 60vh); overflow-y: auto; box-shadow: var(--shadow-lg); }
 .composer-menu > .pill { width: 100%; justify-content: flex-start; border-radius: var(--radius); }
-.chat-composer .composer-menu { left: auto; right: 0; }
+
 .greeting { margin-bottom: var(--space-6); font-size: clamp(22px, 2.3vw, 30px); gap: var(--space-3); }
 .greeting > svg { width: 32px; height: 32px; flex-shrink: 0; }
 @media (max-width: 767px) {
@@ -451,7 +452,7 @@ body {
   .view-tabs { padding: 0 var(--space-4); }
   .chat-composer { padding: 8px 10px; gap: 4px; }
   .chat-composer .composer-input { font-size: 16px; }
-  .chat-composer .composer-menu { position: fixed; top: auto; bottom: 96px; left: 16px; right: 16px; width: auto; }
+
 }
 
 .composer-model { max-width: 160px; padding: 0 8px; }
@@ -546,6 +547,15 @@ body {
 .titlebar { background: var(--sidebar); }
 .history-embedded .group:focus-within { background: var(--rail-hover); }
 
+/* Pale monochrome accents need a separate ink colour on a light ground. */
+:root[data-theme="light"] .uncloud-wordmark {
+  --accent: var(--text);
+  --accent-2: var(--text-2);
+  --grad: linear-gradient(90deg, var(--text), var(--text-2));
+}
+.app-shell button[role="switch"] > span { background: var(--text); }
+.app-shell button[role="switch"][aria-checked="true"] > span { background: var(--accent-on); }
+
 /* Collapsing the sidebar preserves navigation on every desktop page. */
 .rail.rail-collapsed { width: 88px; flex-basis: 88px; }
 .rail-collapsed .rail-brand, .rail-collapsed .sidebar-history,
@@ -553,3 +563,13 @@ body {
 .rail-collapsed .rail-foot-text { display: none; }
 .rail-collapsed .rail-row { justify-content: center; padding-inline: 0; }
 .rail-collapsed .rail-foot { justify-content: center; padding-inline: 0; }
+
+/* Keep navigation and actions outside the image's shrinkable canvas. */
+.image-generation-result { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; height: 100%; min-height: 0; }
+.image-batch-navigation { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; flex-shrink: 0; padding: 4px; }
+.image-generation-preview { flex: 1 1 0; min-height: 0; width: 100%; overflow: hidden; }
+.image-generation-preview img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.image-generation-actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
+.image-generation-result > :not(.image-generation-preview) { flex-shrink: 0; }
+
+.chat-composer .composer-actions > .composer-settings-trigger { order: 0; flex-shrink: 0; }
